@@ -14,6 +14,8 @@ sys.path.insert(0, str(REPO_ROOT))
 from builder.corpus import (
     algorithms_js,
     algorithms_python,
+    csharp_and_unity6,
+    multiturn_expanded,
     systems_c17,
     systems_cpp20,
     web_html_css,
@@ -64,6 +66,8 @@ DOMAIN_MODULES = [
     systems_cpp20,
     web_html_css,
     web_php_mysql,
+    csharp_and_unity6,
+    multiturn_expanded,
 ]
 
 

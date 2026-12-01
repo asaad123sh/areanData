@@ -1,7 +1,7 @@
 {
-  "total_examples": 290,
-  "train_examples": 264,
-  "eval_examples": 26,
+  "total_examples": 340,
+  "train_examples": 311,
+  "eval_examples": 29,
   "domains": {
     "HTML": 23,
     "CSS": 23,
@@ -12,7 +12,7 @@
     "Python": 38,
     "C++": 28,
     "C": 28,
-    "C#": 8,
+    "C#": 23,
     "C# Unity 6000": 10,
     "Full-Stack (HTML+CSS+JS+Node.js+MySQL)": 1,
     "Full-Stack (C++ / C ABI + C# Unity 6 P/Invoke)": 1,
@@ -51,47 +51,62 @@
     "Multi-Turn Agent (MySQL 8 Tuning)": 1,
     "Multi-Turn Agent (C# .NET 8)": 1,
     "Multi-Turn Sub-Agents (Multiplayer Game Debug)": 1,
-    "Agentic & Multi-Agent": 2
+    "Agentic & Multi-Agent": 2,
+    "C# (Unity 6000)": 20,
+    "Full Website & Multi-Agent": 2,
+    "C# (Unity 6000) & Agent": 1,
+    "C & Autonomous Agent": 1,
+    "PHP & MySQL Agent": 1,
+    "Python & Agent": 2,
+    "Fact-Checking & Agent": 1,
+    "Full Game & Multi-Agent": 2,
+    "C++ & Autonomous Agent": 1,
+    "MySQL & Agent": 1,
+    "CSS & Agent": 1,
+    "Node.js & Agent": 1,
+    "C# & Autonomous Agent": 1
   },
   "task_types": {
-    "feature_engineering": 58,
-    "bug_hunt": 16,
-    "optimization": 17,
-    "architecture": 20,
-    "security_audit": 24,
+    "feature_engineering": 79,
+    "bug_hunt": 17,
+    "optimization": 25,
+    "architecture": 23,
+    "security_audit": 25,
     "migration": 1,
     "full_game": 8,
     "full_website": 8,
     "agentic_orchestration": 20,
     "concise_fix": 12,
     "fact_check": 12,
-    "algorithms": 94
+    "algorithms": 94,
+    "concurrency": 1,
+    "autonomous_coding_agent": 15
   },
   "thinking_styles": {
     "deep": 94,
-    "multi_turn": 12,
+    "multi_turn": 27,
     "concise": 12,
-    "medium": 172
+    "medium": 207
   },
   "difficulties": {
-    "master": 270,
+    "master": 320,
     "advanced": 20
   },
   "thinking_chars": {
     "min": 221,
-    "avg": 1472.6,
+    "avg": 1334.9,
     "max": 6033
   },
   "answer_chars": {
     "min": 254,
-    "avg": 2609.4,
+    "avg": 2422.1,
     "max": 15054
   },
   "estimated_tokens_per_example": {
     "min": 361,
-    "avg": 1315,
+    "avg": 1241,
     "max": 4744,
     "recommended_max_seq_length": 6144
   },
-  "total_estimated_tokens": 381614
+  "total_estimated_tokens": 422148
 }
