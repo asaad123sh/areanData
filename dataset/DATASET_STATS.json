@@ -1,0 +1,49 @@
+{
+  "total_examples": 70,
+  "train_examples": 58,
+  "eval_examples": 12,
+  "domains": {
+    "HTML": 6,
+    "CSS": 6,
+    "JavaScript": 6,
+    "Node.js": 6,
+    "PHP": 6,
+    "MySQL": 6,
+    "Python": 6,
+    "C++": 6,
+    "C": 6,
+    "C#": 6,
+    "C# Unity 6000": 8,
+    "Full-Stack (HTML+CSS+JS+Node.js+MySQL)": 1,
+    "Full-Stack (C++ / C ABI + C# Unity 6 P/Invoke)": 1
+  },
+  "task_types": {
+    "feature_engineering": 14,
+    "bug_hunt": 15,
+    "optimization": 13,
+    "architecture": 17,
+    "security_audit": 10,
+    "migration": 1
+  },
+  "difficulties": {
+    "master": 62,
+    "advanced": 8
+  },
+  "thinking_chars": {
+    "min": 2174,
+    "avg": 3940.0,
+    "max": 6033
+  },
+  "answer_chars": {
+    "min": 1907,
+    "avg": 4812.1,
+    "max": 8546
+  },
+  "estimated_tokens_per_example": {
+    "min": 1690,
+    "avg": 2445,
+    "max": 3632,
+    "recommended_max_seq_length": 4096
+  },
+  "total_estimated_tokens": 171154
+}
