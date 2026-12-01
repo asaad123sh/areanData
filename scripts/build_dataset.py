@@ -15,6 +15,8 @@ from builder.corpus import (
     algorithms_js,
     algorithms_python,
     csharp_and_unity6,
+    curriculum_js_node,
+    curriculum_python,
     multiturn_expanded,
     systems_c17,
     systems_cpp20,
@@ -68,6 +70,8 @@ DOMAIN_MODULES = [
     web_php_mysql,
     csharp_and_unity6,
     multiturn_expanded,
+    curriculum_python,
+    curriculum_js_node,
 ]
 
 
