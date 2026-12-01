@@ -1,15 +1,15 @@
 {
-  "total_examples": 130,
-  "train_examples": 112,
-  "eval_examples": 18,
+  "total_examples": 190,
+  "train_examples": 170,
+  "eval_examples": 20,
   "domains": {
     "HTML": 8,
     "CSS": 8,
-    "JavaScript": 8,
-    "Node.js": 8,
+    "JavaScript": 31,
+    "Node.js": 15,
     "PHP": 8,
     "MySQL": 8,
-    "Python": 8,
+    "Python": 38,
     "C++": 8,
     "C": 8,
     "C#": 8,
@@ -58,39 +58,40 @@
     "bug_hunt": 15,
     "optimization": 13,
     "architecture": 17,
-    "security_audit": 10,
+    "security_audit": 13,
     "migration": 1,
     "full_game": 8,
     "full_website": 8,
     "agentic_orchestration": 20,
     "concise_fix": 12,
-    "fact_check": 12
+    "fact_check": 12,
+    "algorithms": 57
   },
   "thinking_styles": {
     "deep": 94,
     "multi_turn": 12,
     "concise": 12,
-    "medium": 12
+    "medium": 72
   },
   "difficulties": {
-    "master": 110,
+    "master": 170,
     "advanced": 20
   },
   "thinking_chars": {
     "min": 221,
-    "avg": 2709.4,
+    "avg": 2001.6,
     "max": 6033
   },
   "answer_chars": {
     "min": 254,
-    "avg": 4343.4,
+    "avg": 3438.0,
     "max": 15054
   },
   "estimated_tokens_per_example": {
     "min": 361,
-    "avg": 2099,
+    "avg": 1672,
     "max": 4744,
     "recommended_max_seq_length": 6144
   },
-  "total_estimated_tokens": 272948
+  "total_estimated_tokens": 317829
 }
