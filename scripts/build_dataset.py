@@ -11,21 +11,41 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from builder.corpus import (
+    algorithms_js,
+    algorithms_python,
+    capstone_games_websites_agents,
+    csharp_and_unity6,
+    curriculum_c_cpp,
+    curriculum_js_node,
+    curriculum_python,
+    curriculum_web_unity_factcheck,
+    multiturn_expanded,
+    systems_c17,
+    systems_cpp20,
+    web_html_css,
+    web_php_mysql,
+)
 from builder.domains import (
+    agentic_multiagent,
     c_lang,
+    concise_and_factcheck,
     cpp,
     csharp,
     css,
+    full_games,
+    full_websites,
     fullstack,
     html,
     js,
+    multiturn_agents,
     mysql,
     nodejs,
     php,
     python_lang,
     unity6,
 )
-from builder.schema import CodingExample
+from builder.schema import DatasetExample
 
 DOMAIN_MODULES = [
     html,
@@ -40,11 +60,29 @@ DOMAIN_MODULES = [
     csharp,
     unity6,
     fullstack,
+    full_games,
+    full_websites,
+    agentic_multiagent,
+    multiturn_agents,
+    concise_and_factcheck,
+    algorithms_python,
+    algorithms_js,
+    systems_c17,
+    systems_cpp20,
+    web_html_css,
+    web_php_mysql,
+    csharp_and_unity6,
+    multiturn_expanded,
+    curriculum_python,
+    curriculum_js_node,
+    curriculum_c_cpp,
+    curriculum_web_unity_factcheck,
+    capstone_games_websites_agents,
 ]
 
 
-def load_all_examples() -> list[CodingExample]:
-    examples: list[CodingExample] = []
+def load_all_examples() -> list[DatasetExample]:
+    examples: list[DatasetExample] = []
     for mod in DOMAIN_MODULES:
         examples.extend(mod.EXAMPLES)
     return examples
@@ -55,40 +93,6 @@ def write_jsonl(path: Path, records: list[dict]) -> None:
     with path.open("w", encoding="utf-8", newline="\n") as fh:
         for rec in records:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-
-
-def to_sharegpt_record(ex: CodingExample) -> dict:
-    assistant_content = f"<think>\n{ex.thinking.strip()}\n</think>\n\n{ex.answer.strip()}"
-    return {
-        "conversations": [
-            {"from": "system", "value": ex.system_prompt},
-            {"from": "human", "value": ex.user_prompt.strip()},
-            {"from": "gpt", "value": assistant_content},
-        ],
-        "id": ex.id,
-        "domain": ex.domain,
-    }
-
-
-def to_reasoning_split_record(ex: CodingExample) -> dict:
-    return {
-        "messages": [
-            {"role": "system", "content": ex.system_prompt},
-            {"role": "user", "content": ex.user_prompt.strip()},
-            {
-                "role": "assistant",
-                "reasoning_content": ex.thinking.strip(),
-                "content": ex.answer.strip(),
-            },
-        ],
-        "metadata": {
-            "id": ex.id,
-            "domain": ex.domain,
-            "task_type": ex.task_type,
-            "difficulty": ex.difficulty,
-            "subtopics": ex.subtopics,
-        },
-    }
 
 
 def build() -> None:
@@ -116,24 +120,24 @@ def build() -> None:
     )
     write_jsonl(
         dataset_dir / "master_coding_think_sharegpt.jsonl",
-        [to_sharegpt_record(e) for e in examples],
+        [e.to_sharegpt_record() for e in examples],
     )
     write_jsonl(
         dataset_dir / "master_coding_think_reasoning_split.jsonl",
-        [to_reasoning_split_record(e) for e in examples],
+        [e.to_reasoning_split_record() for e in examples],
     )
 
-    # Compute rich analytics for QLoRA sequence-length planning
     domain_counts = Counter(e.domain for e in examples)
     task_counts = Counter(e.task_type for e in examples)
     difficulty_counts = Counter(e.difficulty for e in examples)
+    style_counts = Counter(e.thinking_style for e in examples)
 
-    think_chars = [len(e.thinking.strip()) for e in examples]
-    answer_chars = [len(e.answer.strip()) for e in examples]
-    total_chars = [
-        len(e.system_prompt) + len(e.user_prompt.strip()) + len(e.thinking.strip()) + len(e.answer.strip()) + 20
-        for e in examples
-    ]
+    think_chars = [e.total_thinking_chars() for e in examples]
+    answer_chars = [e.total_answer_chars() for e in examples]
+    total_chars = [e.total_chars() for e in examples]
+
+    max_est_tokens = max(total_chars) // 4
+    recommended_seq_len = 4096 if max_est_tokens <= 3800 else (6144 if max_est_tokens <= 5600 else 8192)
 
     stats = {
         "total_examples": len(examples),
@@ -141,6 +145,7 @@ def build() -> None:
         "eval_examples": len(eval_examples),
         "domains": dict(domain_counts),
         "task_types": dict(task_counts),
+        "thinking_styles": dict(style_counts),
         "difficulties": dict(difficulty_counts),
         "thinking_chars": {
             "min": min(think_chars),
@@ -155,8 +160,8 @@ def build() -> None:
         "estimated_tokens_per_example": {
             "min": min(total_chars) // 4,
             "avg": (sum(total_chars) // len(total_chars)) // 4,
-            "max": max(total_chars) // 4,
-            "recommended_max_seq_length": 4096,
+            "max": max_est_tokens,
+            "recommended_max_seq_length": recommended_seq_len,
         },
         "total_estimated_tokens": sum(total_chars) // 4,
     }
