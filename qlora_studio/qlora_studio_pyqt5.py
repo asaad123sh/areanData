@@ -1071,6 +1071,30 @@ def apply_safe_chat_template(tokenizer: Any, force_lossless_chatml: bool) -> Non
         tokenizer.chat_template = LOSSLESS_CHATML_TEMPLATE
 
 
+def patch_torch_distributed_dtensor_for_peft() -> None:
+    """
+    Fix peft 0.19.x + torch 2.5.1 Windows AttributeError:
+    `module 'torch.distributed' has no attribute 'tensor'` inside peft._get_in_out_features().
+    """
+    import types
+    import torch
+
+    dist = getattr(torch, "distributed", None)
+    if dist is not None and not hasattr(dist, "tensor"):
+        try:
+            import torch.distributed.tensor as _dt  # type: ignore
+
+            dist.tensor = _dt
+        except Exception:
+            try:
+                from torch.distributed._tensor import DTensor as _DTensor  # type: ignore
+            except Exception:
+                class _DTensor:  # type: ignore
+                    pass
+
+            dist.tensor = types.SimpleNamespace(DTensor=_DTensor)
+
+
 # =============================================================================
 # PHASE 1 WORKER: PURE PYTORCH + TRANSFORMERS.TRAINER (Zero trl / datasets!)
 # =============================================================================
@@ -1089,6 +1113,7 @@ def worker_train(job: dict[str, Any]) -> int:
     )
 
     emit_event("stage", stage="train", title="Phase 1/2: QLoRA 4-bit NF4 Training")
+    patch_torch_distributed_dtensor_for_peft()
 
     if register_qwen3_compat_if_needed():
         emit_log(
@@ -1410,6 +1435,7 @@ def worker_merge(job: dict[str, Any]) -> int:
     from transformers import AutoModelForCausalLM
 
     emit_event("stage", stage="merge", title="Phase 2/2: Clean BF16 Merge -> Single model.safetensors")
+    patch_torch_distributed_dtensor_for_peft()
 
     used_qwen3_compat = register_qwen3_compat_if_needed()
     if used_qwen3_compat:
