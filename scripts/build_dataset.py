@@ -11,7 +11,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from builder.corpus import algorithms_js, algorithms_python
+from builder.corpus import algorithms_js, algorithms_python, systems_c17, systems_cpp20
 from builder.domains import (
     agentic_multiagent,
     c_lang,
@@ -53,6 +53,8 @@ DOMAIN_MODULES = [
     concise_and_factcheck,
     algorithms_python,
     algorithms_js,
+    systems_c17,
+    systems_cpp20,
 ]
 
 
