@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from builder.corpus import (
     algorithms_js,
     algorithms_python,
+    capstone_games_websites_agents,
     csharp_and_unity6,
     curriculum_c_cpp,
     curriculum_js_node,
@@ -76,6 +77,7 @@ DOMAIN_MODULES = [
     curriculum_js_node,
     curriculum_c_cpp,
     curriculum_web_unity_factcheck,
+    capstone_games_websites_agents,
 ]
 
 
