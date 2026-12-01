@@ -1,14 +1,14 @@
 {
-  "total_examples": 230,
-  "train_examples": 208,
-  "eval_examples": 22,
+  "total_examples": 290,
+  "train_examples": 264,
+  "eval_examples": 26,
   "domains": {
-    "HTML": 8,
-    "CSS": 8,
+    "HTML": 23,
+    "CSS": 23,
     "JavaScript": 31,
     "Node.js": 15,
-    "PHP": 8,
-    "MySQL": 8,
+    "PHP": 23,
+    "MySQL": 23,
     "Python": 38,
     "C++": 28,
     "C": 28,
@@ -54,11 +54,11 @@
     "Agentic & Multi-Agent": 2
   },
   "task_types": {
-    "feature_engineering": 14,
-    "bug_hunt": 15,
-    "optimization": 13,
-    "architecture": 17,
-    "security_audit": 16,
+    "feature_engineering": 58,
+    "bug_hunt": 16,
+    "optimization": 17,
+    "architecture": 20,
+    "security_audit": 24,
     "migration": 1,
     "full_game": 8,
     "full_website": 8,
@@ -71,27 +71,27 @@
     "deep": 94,
     "multi_turn": 12,
     "concise": 12,
-    "medium": 112
+    "medium": 172
   },
   "difficulties": {
-    "master": 210,
+    "master": 270,
     "advanced": 20
   },
   "thinking_chars": {
     "min": 221,
-    "avg": 1734.0,
+    "avg": 1472.6,
     "max": 6033
   },
   "answer_chars": {
     "min": 254,
-    "avg": 3093.3,
+    "avg": 2609.4,
     "max": 15054
   },
   "estimated_tokens_per_example": {
     "min": 361,
-    "avg": 1510,
+    "avg": 1315,
     "max": 4744,
     "recommended_max_seq_length": 6144
   },
-  "total_estimated_tokens": 347519
+  "total_estimated_tokens": 381614
 }
