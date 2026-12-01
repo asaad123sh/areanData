@@ -1410,6 +1410,7 @@ def worker_merge(job: dict[str, Any]) -> int:
     from transformers import AutoModelForCausalLM
 
     emit_event("stage", stage="merge", title="Phase 2/2: Clean BF16 Merge -> Single model.safetensors")
+    patch_torch_distributed_dtensor_for_peft()
 
     used_qwen3_compat = register_qwen3_compat_if_needed()
     if used_qwen3_compat:
