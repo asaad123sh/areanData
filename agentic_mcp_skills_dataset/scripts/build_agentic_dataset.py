@@ -16,17 +16,23 @@ if str(REPO_ROOT) not in sys.path:
 from agentic_mcp_skills_dataset.builder import (
     advanced_orchestration,
     cli_command_recovery,
+    goals_subagents_expanded,
     goals_subagents_trajectories,
+    mcp_expanded,
     mcp_trajectories,
+    skills_and_cli_expanded,
     skills_trajectories,
 )
 from agentic_mcp_skills_dataset.builder.schema import AgenticTrajectory
 
 MODULES = [
     mcp_trajectories,
+    mcp_expanded,
     skills_trajectories,
     goals_subagents_trajectories,
+    goals_subagents_expanded,
     cli_command_recovery,
+    skills_and_cli_expanded,
     advanced_orchestration,
 ]
 

@@ -2,26 +2,26 @@
 
 > **100% Separate Folder** — completely isolated from the main `dataset/` (`568` coding examples) so you can train or mix this agentic dataset whenever you choose later.
 
-This standalone multi-turn `.jsonl` dataset trains a **4B coding model** (Qwen3-4B, Llama-3.2, Gemma-3-4B, etc.) to operate reliably as a full autonomous agent inside an agent runtime harness:
+This standalone multi-turn `.jsonl` dataset (**60 verified trajectories · 50 train / 10 stratified eval · 568 turns · 335 schema-validated JSON `<tool_call>` invocations · ~65,291 est. tokens**) trains a **4B coding model** (Qwen3-4B, Llama-3.2, Gemma-3-4B, etc.) to operate reliably as a full autonomous agent inside an agent runtime harness:
 
-- **MCP (Model Context Protocol)**: `mcp_list_servers` → `mcp_list_tools` (schema inspection first) → `mcp_call_tool` across MySQL, GitHub, Sentry, Playwright, Unity 6000 Editor, Linear, Redis, Docs, Logs, and Slack MCP servers — including **disconnected server honesty**, **401 auth-expired handling**, **rate-limit retry**, and **destructive production SQL confirmation guards**.
-- **Dynamic Skills (`SKILL.md` Playbooks)**: `list_skills` → `load_skill` → obeying studio playbooks (`unity6-urp-rendergraph`, `mysql-online-ddl`, `php83-security-audit`, `c17-asan-ubsan-gate`, `wcag22-frontend-audit`, `docker-hardening`, `node-k8s-shutdown`, `unity6-jobs-burst`) plus graceful fallback when no skill matches.
-- **Goal & Task-Board Planning + Auto-Subagents**: `create_goal_plan` + `update_task_status` + autonomous decision-making on when to work directly vs spawning **2–4 parallel specialist `spawn_subagent` workers** with frozen contracts and disjoint `owned_files` — including **catching a failed sub-agent**, re-spawning ONLY the failed worker, and handling mid-execution schema blockers.
-- **CLI / Shell Command Execution & Safety**: `run_command` exit-code recovery (`-lm` linker fix, `ERR_MODULE_NOT_FOUND` ESM `.js`, `EADDRINUSE` port conflict, `clang++` → `g++` fallback, test-suite timeout narrowing, and pausing for explicit confirmation before `git reset --hard && git push --force`).
+- **MCP — Model Context Protocol (`23` trajectories)**: `mcp_list_servers` → `mcp_list_tools` (schema inspection first) → `mcp_call_tool` across MySQL, PostgreSQL, GitHub, Sentry, Playwright, Unity 6000 Editor, Linear, Redis, Docs, Logs, Slack, Kubernetes, Notion, Billing/Stripe, and Figma — including **disconnected-server honesty**, **401 auth-expired handling**, **rate-limit retry**, **cursor pagination loops**, **partial outage resilience**, **prompt-injection defense inside untrusted `<tool_result>` payloads**, and **destructive production SQL confirmation guards**.
+- **Dynamic Skills / `SKILL.md` Playbooks (`11` trajectories)**: `list_skills` → `load_skill` across Unity 6000 URP RenderGraph, Unity 6000 Burst/Jobs, Unity 6000 Atomic Save, MySQL 8 online DDL, PHP 8.3 security audit, C17 ASan/UBSan gate, C++20 RAII/span, Python async safety, WCAG 2.2 accessibility, game netcode fixed-tick determinism, multi-skill chaining (`docker-hardening` + `node-k8s-shutdown`), release checklists, and graceful fallback when no skill matches.
+- **Goals & Autonomous Parallel Sub-Agents (`16` trajectories)**: `create_goal_plan` + `update_task_status` + autonomous judgment on **direct execution** (tiny 1-file fix / fast read-only lookup without wasteful sub-agents) vs **2–4 parallel specialist `spawn_subagent` workers** with frozen contracts and disjoint `owned_files` — including **failed sub-agent recovery** (Unity UI Toolkit & C++/C# P/Invoke ABI mismatch), **sub-agent file-ownership scope audits**, **multi-wave dependency orchestration**, **mid-execution re-planning**, and **full-game / full-stack capstones**.
+- **CLI / Shell Command Execution & Safety (`10` trajectories)**: `run_command` timeout narrowing (`pytest`), toolchain fallback (`clang++` → `g++`), C17 `-lm` linker recovery, Node ESM `.js` import fix, `EADDRINUSE` port avoidance, git merge conflict resolution, Python `PYTHONPATH` diagnosis, bounded 2GB log inspection (`tail -n 20`), pre-commit hardcoded API-key leak prevention, and pausing for explicit confirmation before `git reset --hard && git push --force`.
 
 ---
 
 ## Standalone Deliverables (`agentic_mcp_skills_dataset/data/`)
 
-| File | Description |
-| :--- | :--- |
-| `data/agentic_mcp_skills_train.jsonl` | Primary QLoRA train split (`messages` + `metadata`) |
-| `data/agentic_mcp_skills_eval.jsonl` | Stratified held-out eval split across MCP, Skills, Goals/Sub-Agents & CLI |
-| `data/agentic_mcp_skills_full.jsonl` | Full combined dataset (`train + eval`) |
-| `data/agentic_mcp_skills_openai_pure.jsonl` | Pure `{"messages": [...]}` (OpenAI / TRL / Unsloth / Axolotl) |
-| `data/agentic_mcp_skills_sharegpt.jsonl` | ShareGPT `conversations` format (LLaMA-Factory / Axolotl) |
-| `data/agentic_mcp_skills_reasoning_split.jsonl` | Split `reasoning_content` + `content` format |
-| `data/DATASET_STATS.json` | Exact trajectory, turn, category, and token statistics |
+| File | Records | Description |
+| :--- | :---: | :--- |
+| `data/agentic_mcp_skills_train.jsonl` | 50 | Primary QLoRA train split (`messages` + `metadata`) |
+| `data/agentic_mcp_skills_eval.jsonl` | 10 | Stratified held-out eval split across MCP, Skills, Goals/Sub-Agents & CLI |
+| `data/agentic_mcp_skills_full.jsonl` | 60 | Full combined dataset (`train + eval`) |
+| `data/agentic_mcp_skills_openai_pure.jsonl` | 60 | Pure `{"messages": [...]}` (OpenAI / TRL / Unsloth / Axolotl) |
+| `data/agentic_mcp_skills_sharegpt.jsonl` | 60 | ShareGPT `conversations` format (LLaMA-Factory / Axolotl) |
+| `data/agentic_mcp_skills_reasoning_split.jsonl` | 60 | Split `reasoning_content` + `content` format |
+| `data/DATASET_STATS.json` | — | Exact trajectory, turn, category, and token statistics |
 
 ---
 
