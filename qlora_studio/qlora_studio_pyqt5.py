@@ -1,30 +1,25 @@
 #!/usr/bin/env python3
 """
-Universal QLoRA Studio (PyQt5) — Live Telemetry, Loss Curve, Rolling Checkpoint,
-Power-Loss Auto-Resume & Single-File .safetensors Merger
-================================================================================
-Engineered for local Windows / Linux training (RTX 3060 12GB + Qwen3-4B / Qwen3S,
-Qwen2.5, Llama-3, Gemma-3, Phi-4, Mistral, DeepSeek, or any HuggingFace CausalLM).
+Universal QLoRA Studio (PyQt5) — Zero-Extra-Install Edition
+===========================================================
+100% compatible with your existing .venv (NO `trl` and NO `datasets` required!):
+  - PyQt5 5.15.10, torch 2.5.1+cu121, transformers 4.44.2 (AND 4.51+/5.x!),
+    tokenizers 0.19.1, peft 0.19.1, bitsandbytes 0.44.1, accelerate 0.34.2,
+    safetensors 0.4.4, psutil 5.9.8, pynvml 13.0.1.
 
-Key Capabilities:
-  1. 4 Folder Pickers:
-       (1) Datasets Folder (.jsonl)       — Scans all .jsonl files (ChatML/OpenAI, ShareGPT,
-                                            Reasoning-Split, Alpaca), smart duplicate-mirror guard
-       (2) Base Model Folder              — Instant config/weights/template validation
-       (3) QLoRA Adapter Folder           — Rolling single checkpoint every N steps + auto-resume!
-       (4) Final Single-File Fused Folder — Clean CPU BF16/FP16 merge -> ONE `model.safetensors`
-                                            (NO split shards, NO index.json) + all Base JSONs copied
-  2. Full Live Telemetry & All Losses:
-       - Real-time GPU VRAM, GPU Utilization %, GPU Temp, and System RAM meters (1s refresh)
-       - Live PyQt5 Loss Curve Chart (Train Loss + Eval Loss, zero matplotlib dependency)
-       - Full Step-by-Step Loss History Table (Step, Epoch, Train Loss, Eval Loss, LR, Grad Norm, VRAM)
-  3. Rolling Single Checkpoint & Crash/Power-Off Auto-Resume:
-       - User configures "Checkpoint Every N Steps" (`save_steps`).
-       - Every N steps, saves a verified checkpoint and automatically replaces the previous checkpoint
-         so only ONE rolling checkpoint exists on disk (no SSD bloat).
-       - If the PC shuts off or training stops mid-run, re-selecting the same QLoRA folder detects
-         the latest complete checkpoint (automatically skipping any half-written corrupt checkpoint)
-         and resumes from the exact step, optimizer state, LR schedule, and loss history!
+Built-in Compatibility Bridges:
+  1. Pure PyTorch + transformers.Trainer QLoRA Engine (zero `trl` / `datasets` imports!).
+  2. Built-in Weight-for-Weight Exact `Qwen3Config` + `Qwen3ForCausalLM` polyfill:
+     Automatically registers `"qwen3"` when running on `transformers < 4.51` (like `4.44.2`),
+     matching all 398 Qwen3-4B tensors (`q_norm`, `k_norm`, GQA, RoPE `rope_theta=5000000`,
+     SwiGLU, tied embeddings, Flash SDPA, gradient checkpointing, 4-bit NF4 bitsandbytes)!
+     On `transformers >= 4.51`, seamlessly uses native Hugging Face Qwen3.
+  3. Safe Tokenizer Bridge for `transformers 4.44.2` + `transformers 5.x` exports:
+     Handles `extra_special_tokens` list format gracefully via `PreTrainedTokenizerFast`
+     directly from `tokenizer.json` and injects lossless Qwen3 ChatML (`<think>`, `<tool_call>`).
+  4. Rolling Single Checkpoint (`save_steps=N`) + Power-Loss Crash Auto-Resume +
+     Clean CPU BF16 Merge -> ONE single `model.safetensors` (NO split shards, NO index.json)
+     preserving all original Base Model JSONs & config fields!
 
 Usage:
   GUI Mode   : python qlora_studio/qlora_studio_pyqt5.py
@@ -51,11 +46,8 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-# Structured IPC prefix emitted by worker subprocesses and parsed live by the PyQt5 UI
 EVENT_PREFIX = "@@QLORA_EVENT@@"
 
-# Lossless ChatML Jinja template matching Qwen3 / Qwen2.5 native special tokens
-# (<|im_start|>=151644, <|im_end|>=151645) while preserving pre-tagged <think> and <tool_call> verbatim.
 LOSSLESS_CHATML_TEMPLATE = (
     "{%- for message in messages -%}"
     "<|im_start|>{{ message['role'] }}\n{{ message['content'] }}<|im_end|>\n"
@@ -110,10 +102,11 @@ CANDIDATE_LORA_PROJECTIONS = (
 
 CKPT_DIR_RE = re.compile(r"^checkpoint-(\d+)$")
 SETTINGS_PATH = Path.home() / ".qlora_studio_pyqt5_settings.json"
+_NVML_INITIALIZED = False
 
 
 # =============================================================================
-# HARDWARE TELEMETRY HELPERS (Windows + Linux, Zero Required Extra Deps!)
+# HARDWARE TELEMETRY (pynvml fast path + nvidia-smi fallback + psutil/OS RAM)
 # =============================================================================
 
 
@@ -129,7 +122,6 @@ def read_system_ram_gb() -> tuple[float, float, float]:
     except Exception:
         pass
 
-    # Windows native fallback (zero dependencies)
     if os.name == "nt":
         try:
             class MEMORYSTATUSEX(ctypes.Structure):
@@ -155,7 +147,6 @@ def read_system_ram_gb() -> tuple[float, float, float]:
         except Exception:
             pass
 
-    # Linux /proc/meminfo fallback
     try:
         info: dict[str, int] = {}
         with open("/proc/meminfo", "r", encoding="utf-8") as fh:
@@ -168,8 +159,7 @@ def read_system_ram_gb() -> tuple[float, float, float]:
         if total_kb > 0:
             total = total_kb / (1024**2)
             used = (total_kb - avail_kb) / (1024**2)
-            pct = (used / total) * 100.0
-            return round(used, 2), round(total, 2), round(pct, 1)
+            return round(used, 2), round(total, 2), round((used / total) * 100.0, 1)
     except Exception:
         pass
 
@@ -177,7 +167,8 @@ def read_system_ram_gb() -> tuple[float, float, float]:
 
 
 def read_gpu_stats() -> dict[str, Any]:
-    """Read live GPU name, VRAM used/total (GB), utilization %, and temp C via nvidia-smi."""
+    """Read live GPU name, VRAM used/total, GPU util %, and temp C (pynvml first, nvidia-smi fallback)."""
+    global _NVML_INITIALIZED
     default = {
         "available": False,
         "name": "No NVIDIA GPU detected",
@@ -187,8 +178,37 @@ def read_gpu_stats() -> dict[str, Any]:
         "util_pct": 0,
         "temp_c": 0,
     }
+
+    # Fast zero-subprocess path using installed pynvml / nvidia-ml-py
     try:
-        creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW on Windows
+        import pynvml  # type: ignore
+
+        if not _NVML_INITIALIZED:
+            pynvml.nvmlInit()
+            _NVML_INITIALIZED = True
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+        raw_name = pynvml.nvmlDeviceGetName(handle)
+        name = raw_name.decode("utf-8", errors="replace") if isinstance(raw_name, bytes) else str(raw_name)
+        mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+        util = pynvml.nvmlDeviceGetUtilizationRates(handle)
+        temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
+        used_gb = mem.used / (1024**3)
+        total_gb = mem.total / (1024**3)
+        pct = (mem.used / mem.total * 100.0) if mem.total > 0 else 0.0
+        return {
+            "available": True,
+            "name": name,
+            "vram_used_gb": round(used_gb, 2),
+            "vram_total_gb": round(total_gb, 2),
+            "vram_pct": round(pct, 1),
+            "util_pct": int(util.gpu),
+            "temp_c": int(temp),
+        }
+    except Exception:
+        pass
+
+    try:
+        creationflags = 0x08000000 if os.name == "nt" else 0
         res = subprocess.run(
             [
                 "nvidia-smi",
@@ -201,23 +221,18 @@ def read_gpu_stats() -> dict[str, Any]:
             creationflags=creationflags,
         )
         if res.returncode == 0 and res.stdout.strip():
-            first_line = res.stdout.strip().splitlines()[0]
-            parts = [p.strip() for p in first_line.split(",")]
+            parts = [p.strip() for p in res.stdout.strip().splitlines()[0].split(",")]
             if len(parts) >= 5:
-                name = parts[0]
-                used_mb = float(parts[1])
-                total_mb = float(parts[2])
-                util = int(float(parts[3]))
-                temp = int(float(parts[4]))
+                used_mb, total_mb = float(parts[1]), float(parts[2])
                 pct = (used_mb / total_mb * 100.0) if total_mb > 0 else 0.0
                 return {
                     "available": True,
-                    "name": name,
+                    "name": parts[0],
                     "vram_used_gb": round(used_mb / 1024.0, 2),
                     "vram_total_gb": round(total_mb / 1024.0, 2),
                     "vram_pct": round(pct, 1),
-                    "util_pct": util,
-                    "temp_c": temp,
+                    "util_pct": int(float(parts[3])),
+                    "temp_c": int(float(parts[4])),
                 }
     except Exception:
         pass
@@ -226,15 +241,394 @@ def read_gpu_stats() -> dict[str, Any]:
 
 
 # =============================================================================
+# BUILT-IN QWEN3 COMPATIBILITY BRIDGE FOR transformers 4.44.2 (Zero Upgrade Needed!)
+# =============================================================================
+
+
+def register_qwen3_compat_if_needed() -> bool:
+    """
+    If `transformers` is older than 4.51 (e.g., 4.44.2) and doesn't know `model_type='qwen3'`,
+    register an exact, weight-for-weight compatible Qwen3Config & Qwen3ForCausalLM class
+    matching all 398 Qwen3-4B tensors (`q_norm`, `k_norm`, GQA, RoPE, SwiGLU, tied lm_head).
+    Returns True if the polyfill was registered, False if native Qwen3 is already present.
+    """
+    from transformers import AutoConfig, AutoModelForCausalLM
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+    if "qwen3" in CONFIG_MAPPING:
+        return False
+
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    from transformers import PretrainedConfig, PreTrainedModel
+    from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+
+    class Qwen3CompatConfig(PretrainedConfig):
+        model_type = "qwen3"
+        keys_to_ignore_at_inference = ["past_key_values"]
+
+        def __init__(
+            self,
+            vocab_size: int = 151936,
+            hidden_size: int = 2560,
+            intermediate_size: int = 9728,
+            num_hidden_layers: int = 36,
+            num_attention_heads: int = 32,
+            num_key_value_heads: int = 8,
+            head_dim: int | None = 128,
+            hidden_act: str = "silu",
+            max_position_embeddings: int = 262144,
+            initializer_range: float = 0.02,
+            rms_norm_eps: float = 1e-6,
+            use_cache: bool = True,
+            tie_word_embeddings: bool = True,
+            rope_theta: float | None = None,
+            rope_parameters: dict[str, Any] | None = None,
+            attention_bias: bool = False,
+            attention_dropout: float = 0.0,
+            bos_token_id: int = 151643,
+            eos_token_id: int = 151645,
+            pad_token_id: int | None = None,
+            **kwargs: Any,
+        ) -> None:
+            self.vocab_size = int(vocab_size)
+            self.hidden_size = int(hidden_size)
+            self.intermediate_size = int(intermediate_size)
+            self.num_hidden_layers = int(num_hidden_layers)
+            self.num_attention_heads = int(num_attention_heads)
+            self.num_key_value_heads = int(num_key_value_heads)
+            self.head_dim = int(head_dim) if head_dim is not None else (self.hidden_size // self.num_attention_heads)
+            self.hidden_act = hidden_act
+            self.max_position_embeddings = int(max_position_embeddings)
+            self.initializer_range = float(initializer_range)
+            self.rms_norm_eps = float(rms_norm_eps)
+            self.use_cache = bool(use_cache)
+            self.attention_bias = bool(attention_bias)
+            self.attention_dropout = float(attention_dropout)
+            self.rope_parameters = rope_parameters
+            if rope_theta is not None:
+                self.rope_theta = float(rope_theta)
+            elif isinstance(rope_parameters, dict) and "rope_theta" in rope_parameters:
+                self.rope_theta = float(rope_parameters["rope_theta"])
+            else:
+                self.rope_theta = 1000000.0
+            super().__init__(
+                bos_token_id=bos_token_id,
+                eos_token_id=eos_token_id,
+                pad_token_id=pad_token_id,
+                tie_word_embeddings=tie_word_embeddings,
+                **kwargs,
+            )
+
+    class Qwen3RMSNorm(nn.Module):
+        def __init__(self, hidden_size: int, eps: float = 1e-6) -> None:
+            super().__init__()
+            self.weight = nn.Parameter(torch.ones(hidden_size))
+            self.variance_epsilon = eps
+
+        def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+            in_dtype = hidden_states.dtype
+            x = hidden_states.to(torch.float32)
+            var = x.pow(2).mean(-1, keepdim=True)
+            x = x * torch.rsqrt(var + self.variance_epsilon)
+            return self.weight * x.to(in_dtype)
+
+    def _rotate_half(x: torch.Tensor) -> torch.Tensor:
+        half = x.shape[-1] // 2
+        return torch.cat((-x[..., half:], x[..., :half]), dim=-1)
+
+    def _apply_rotary_pos_emb(
+        q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        cos_u = cos.unsqueeze(1)
+        sin_u = sin.unsqueeze(1)
+        q_embed = (q * cos_u) + (_rotate_half(q) * sin_u)
+        k_embed = (k * cos_u) + (_rotate_half(k) * sin_u)
+        return q_embed, k_embed
+
+    def _repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
+        if n_rep == 1:
+            return hidden_states
+        b, n_kv, slen, hdim = hidden_states.shape
+        return (
+            hidden_states[:, :, None, :, :]
+            .expand(b, n_kv, n_rep, slen, hdim)
+            .reshape(b, n_kv * n_rep, slen, hdim)
+        )
+
+    class Qwen3RotaryEmbedding(nn.Module):
+        def __init__(self, head_dim: int, rope_theta: float) -> None:
+            super().__init__()
+            inv_freq = 1.0 / (rope_theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
+            self.register_buffer("inv_freq", inv_freq, persistent=False)
+
+        @torch.no_grad()
+        def forward(self, x: torch.Tensor, position_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            inv = self.inv_freq.to(device=x.device, dtype=torch.float32)
+            freqs = position_ids[:, :, None].to(torch.float32) * inv[None, None, :]
+            emb = torch.cat((freqs, freqs), dim=-1)
+            return emb.cos().to(dtype=x.dtype), emb.sin().to(dtype=x.dtype)
+
+    class Qwen3Attention(nn.Module):
+        def __init__(self, config: Qwen3CompatConfig) -> None:
+            super().__init__()
+            self.num_heads = config.num_attention_heads
+            self.num_kv_heads = config.num_key_value_heads
+            self.num_kv_groups = self.num_heads // self.num_kv_heads
+            self.head_dim = config.head_dim
+            self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
+            self.k_proj = nn.Linear(config.hidden_size, self.num_kv_heads * self.head_dim, bias=config.attention_bias)
+            self.v_proj = nn.Linear(config.hidden_size, self.num_kv_heads * self.head_dim, bias=config.attention_bias)
+            self.o_proj = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
+            self.q_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+            self.k_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+
+        def forward(
+            self,
+            hidden_states: torch.Tensor,
+            cos: torch.Tensor,
+            sin: torch.Tensor,
+            attn_mask: torch.Tensor | None = None,
+        ) -> torch.Tensor:
+            bsz, q_len, _ = hidden_states.shape
+            q = self.q_proj(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim)
+            k = self.k_proj(hidden_states).view(bsz, q_len, self.num_kv_heads, self.head_dim)
+            v = self.v_proj(hidden_states).view(bsz, q_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
+
+            q = self.q_norm(q).transpose(1, 2)
+            k = self.k_norm(k).transpose(1, 2)
+            q, k = _apply_rotary_pos_emb(q, k, cos, sin)
+
+            k = _repeat_kv(k, self.num_kv_groups)
+            v = _repeat_kv(v, self.num_kv_groups)
+
+            attn_out = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=0.0,
+                is_causal=(attn_mask is None),
+            )
+            attn_out = attn_out.transpose(1, 2).contiguous().view(bsz, q_len, self.num_heads * self.head_dim)
+            return self.o_proj(attn_out)
+
+    class Qwen3MLP(nn.Module):
+        def __init__(self, config: Qwen3CompatConfig) -> None:
+            super().__init__()
+            self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+            self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+            self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+
+    class Qwen3DecoderLayer(nn.Module):
+        def __init__(self, config: Qwen3CompatConfig) -> None:
+            super().__init__()
+            self.self_attn = Qwen3Attention(config)
+            self.mlp = Qwen3MLP(config)
+            self.input_layernorm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+            self.post_attention_layernorm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+
+        def forward(
+            self,
+            hidden_states: torch.Tensor,
+            cos: torch.Tensor,
+            sin: torch.Tensor,
+            attn_mask: torch.Tensor | None = None,
+        ) -> torch.Tensor:
+            residual = hidden_states
+            hidden_states = self.input_layernorm(hidden_states)
+            hidden_states = self.self_attn(hidden_states, cos, sin, attn_mask)
+            hidden_states = residual + hidden_states
+
+            residual = hidden_states
+            hidden_states = self.post_attention_layernorm(hidden_states)
+            hidden_states = self.mlp(hidden_states)
+            hidden_states = residual + hidden_states
+            return hidden_states
+
+    class Qwen3CompatPreTrainedModel(PreTrainedModel):
+        config_class = Qwen3CompatConfig
+        base_model_prefix = "model"
+        supports_gradient_checkpointing = True
+        _no_split_modules = ["Qwen3DecoderLayer"]
+        _supports_sdpa = True
+
+        def _init_weights(self, module: nn.Module) -> None:
+            std = self.config.initializer_range
+            if isinstance(module, nn.Linear):
+                module.weight.data.normal_(mean=0.0, std=std)
+                if module.bias is not None:
+                    module.bias.data.zero_()
+            elif isinstance(module, nn.Embedding):
+                module.weight.data.normal_(mean=0.0, std=std)
+                if module.padding_idx is not None:
+                    module.weight.data[module.padding_idx].zero_()
+
+    class Qwen3CompatModel(Qwen3CompatPreTrainedModel):
+        def __init__(self, config: Qwen3CompatConfig) -> None:
+            super().__init__(config)
+            self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+            self.layers = nn.ModuleList([Qwen3DecoderLayer(config) for _ in range(config.num_hidden_layers)])
+            self.norm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+            self.rotary_emb = Qwen3RotaryEmbedding(config.head_dim, config.rope_theta)
+            self.gradient_checkpointing = False
+            self.post_init()
+
+        def get_input_embeddings(self) -> nn.Module:
+            return self.embed_tokens
+
+        def set_input_embeddings(self, value: nn.Module) -> None:
+            self.embed_tokens = value
+
+        def forward(
+            self,
+            input_ids: torch.LongTensor | None = None,
+            attention_mask: torch.Tensor | None = None,
+            position_ids: torch.LongTensor | None = None,
+            inputs_embeds: torch.FloatTensor | None = None,
+            **kwargs: Any,
+        ) -> BaseModelOutputWithPast:
+            if inputs_embeds is None:
+                inputs_embeds = self.embed_tokens(input_ids)
+            bsz, seq_len, _ = inputs_embeds.shape
+            device = inputs_embeds.device
+
+            if position_ids is None:
+                position_ids = torch.arange(seq_len, device=device, dtype=torch.long).unsqueeze(0).expand(bsz, -1)
+
+            cos, sin = self.rotary_emb(inputs_embeds, position_ids)
+
+            # Fast Flash SDPA path when no padding tokens exist; additive causal+pad mask otherwise
+            attn_mask: torch.Tensor | None = None
+            if attention_mask is not None and bool((attention_mask == 0).any().item()):
+                min_val = torch.finfo(inputs_embeds.dtype).min
+                causal = torch.triu(
+                    torch.full((seq_len, seq_len), min_val, device=device, dtype=inputs_embeds.dtype), diagonal=1
+                )
+                pad_mask = (1.0 - attention_mask[:, None, None, :].to(inputs_embeds.dtype)) * min_val
+                attn_mask = causal[None, None, :, :] + pad_mask
+
+            hidden_states = inputs_embeds
+            for layer in self.layers:
+                if self.gradient_checkpointing and self.training:
+                    hidden_states = self._gradient_checkpointing_func(
+                        layer.__call__, hidden_states, cos, sin, attn_mask
+                    )
+                else:
+                    hidden_states = layer(hidden_states, cos, sin, attn_mask)
+
+            hidden_states = self.norm(hidden_states)
+            return BaseModelOutputWithPast(last_hidden_state=hidden_states)
+
+    class Qwen3CompatForCausalLM(Qwen3CompatPreTrainedModel):
+        _tied_weights_keys = ["lm_head.weight"]
+
+        def __init__(self, config: Qwen3CompatConfig) -> None:
+            super().__init__(config)
+            self.model = Qwen3CompatModel(config)
+            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+            self.post_init()
+
+        def get_input_embeddings(self) -> nn.Module:
+            return self.model.embed_tokens
+
+        def set_input_embeddings(self, value: nn.Module) -> None:
+            self.model.embed_tokens = value
+
+        def get_output_embeddings(self) -> nn.Module:
+            return self.lm_head
+
+        def set_output_embeddings(self, new_embeddings: nn.Module) -> None:
+            self.lm_head = new_embeddings
+
+        def forward(
+            self,
+            input_ids: torch.LongTensor | None = None,
+            attention_mask: torch.Tensor | None = None,
+            position_ids: torch.LongTensor | None = None,
+            inputs_embeds: torch.FloatTensor | None = None,
+            labels: torch.LongTensor | None = None,
+            **kwargs: Any,
+        ) -> CausalLMOutputWithPast:
+            outputs = self.model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                inputs_embeds=inputs_embeds,
+            )
+            hidden_states = outputs.last_hidden_state
+            logits = self.lm_head(hidden_states)
+
+            loss = None
+            if labels is not None:
+                shift_logits = logits[..., :-1, :].contiguous()
+                shift_labels = labels[..., 1:].contiguous().to(shift_logits.device)
+                loss = F.cross_entropy(
+                    shift_logits.view(-1, self.config.vocab_size).float(),
+                    shift_labels.view(-1),
+                    ignore_index=-100,
+                )
+            return CausalLMOutputWithPast(loss=loss, logits=logits)
+
+    AutoConfig.register("qwen3", Qwen3CompatConfig)
+    AutoModelForCausalLM.register(Qwen3CompatConfig, Qwen3CompatForCausalLM)
+    return True
+
+
+def load_compatible_tokenizer(model_dir: str | Path, force_chatml: bool) -> Any:
+    """
+    Load tokenizer cleanly on transformers 4.44.2 even when tokenizer_config.json was exported
+    by transformers 5.x (e.g., list-typed `extra_special_tokens` or missing `chat_template`).
+    """
+    from transformers import AutoTokenizer, PreTrainedTokenizerFast
+
+    mpath = Path(model_dir)
+    tokenizer = None
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(str(mpath), use_fast=True)
+    except Exception as exc:
+        tok_json = mpath / "tokenizer.json"
+        if not tok_json.is_file():
+            raise
+        emit_log(
+            f"AutoTokenizer hit transformers 4.44/5.x config mismatch ({exc}); loading directly from tokenizer.json...",
+            "warn",
+        )
+        tcfg: dict[str, Any] = {}
+        tcfg_path = mpath / "tokenizer_config.json"
+        if tcfg_path.is_file():
+            try:
+                tcfg = json.loads(tcfg_path.read_text(encoding="utf-8"))
+            except Exception:
+                tcfg = {}
+        eos_tok = tcfg.get("eos_token") or "<|im_end|>"
+        pad_tok = tcfg.get("pad_token") or "<|endoftext|>"
+        bos_tok = tcfg.get("bos_token")
+        tokenizer = PreTrainedTokenizerFast(
+            tokenizer_file=str(tok_json),
+            eos_token=eos_tok if isinstance(eos_tok, str) else "<|im_end|>",
+            pad_token=pad_tok if isinstance(pad_tok, str) else "<|endoftext|>",
+            bos_token=bos_tok if isinstance(bos_tok, str) else None,
+            clean_up_tokenization_spaces=False,
+        )
+
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    apply_safe_chat_template(tokenizer, force_chatml)
+    return tokenizer
+
+
+# =============================================================================
 # CHECKPOINT VALIDATION, ROLLING CLEANUP & POWER-OFF AUTO-RESUME
 # =============================================================================
 
 
 def is_valid_checkpoint_dir(ckpt_dir: Path) -> tuple[bool, dict[str, Any]]:
-    """
-    Strictly verify a checkpoint directory is 100% complete (survives mid-write power loss).
-    Requires valid JSON trainer_state.json, adapter_config.json, adapter weights, and optimizer state.
-    """
+    """Strictly verify a checkpoint is 100% intact (survives mid-write power loss)."""
     if not ckpt_dir.is_dir():
         return False, {}
     state_file = ckpt_dir / "trainer_state.json"
@@ -261,21 +655,16 @@ def is_valid_checkpoint_dir(ckpt_dir: Path) -> tuple[bool, dict[str, Any]]:
 def find_latest_valid_checkpoint(
     adapter_dir: Path, cleanup_incomplete: bool = False
 ) -> tuple[Path | None, dict[str, Any]]:
-    """
-    Find the highest-step 100% verified checkpoint inside adapter_dir.
-    If power failed mid-save and left a half-written newer checkpoint, cleanly ignores
-    (and optionally deletes) it and returns the last complete checkpoint!
-    """
+    """Find highest-step 100% verified checkpoint; optionally remove half-written corrupt ones."""
     if not adapter_dir.is_dir():
         return None, {}
 
     candidates: list[tuple[int, Path]] = []
     for child in adapter_dir.iterdir():
-        if not child.is_dir():
-            continue
-        m = CKPT_DIR_RE.match(child.name)
-        if m:
-            candidates.append((int(m.group(1)), child))
+        if child.is_dir():
+            m = CKPT_DIR_RE.match(child.name)
+            if m:
+                candidates.append((int(m.group(1)), child))
 
     candidates.sort(key=lambda x: x[0], reverse=True)
     valid_path: Path | None = None
@@ -294,7 +683,7 @@ def find_latest_valid_checkpoint(
 
 
 def enforce_single_rolling_checkpoint(adapter_dir: Path, keep_ckpt: Path | None = None) -> None:
-    """Keep ONLY the single latest valid checkpoint folder on disk (updates in-place rolling style)."""
+    """Keep ONLY the single latest valid checkpoint folder on disk."""
     if not adapter_dir.is_dir():
         return
     if keep_ckpt is None:
@@ -357,14 +746,14 @@ def inspect_adapter_folder(adapter_dir: Path) -> dict[str, Any]:
             result["mode"] = "completed"
             result["summary"] = (
                 f"COMPLETED QLoRA ({ckpt_path.name}: Step {gstep}/{msteps}{loss_str}) — "
-                f"Ready to Fuse! (Or increase Epochs to continue training)"
+                f"Ready to Fuse! (Or increase Epochs to continue)"
             )
         else:
             result["mode"] = "resume"
             step_txt = f"Step {gstep}/{msteps}" if msteps > 0 else f"Step {gstep}"
             result["summary"] = (
                 f"AUTO-RESUME READY: Found {ckpt_path.name} ({step_txt}, Epoch {epoch}{loss_str}) — "
-                f"Will continue seamlessly from Step {gstep}!"
+                f"Will continue from Step {gstep}!"
             )
         return result
 
@@ -372,7 +761,7 @@ def inspect_adapter_folder(adapter_dir: Path) -> dict[str, Any]:
         result["mode"] = "completed"
         result["summary"] = (
             "FINAL QLoRA ADAPTER FOUND (adapter_model.safetensors) — "
-            "Ready to Fuse -> Single .safetensors, or clear folder to train fresh."
+            "Ready to Fuse -> Single .safetensors, or clear folder to start fresh."
         )
     return result
 
@@ -392,7 +781,6 @@ def emit_log(text: str, level: str = "info") -> None:
 
 
 def scan_jsonl_files(folder: Path, recursive: bool = True) -> list[dict[str, Any]]:
-    """Scan a folder for .jsonl files and classify train/eval/mirror candidates."""
     if not folder.is_dir():
         return []
     pattern = "**/*.jsonl" if recursive else "*.jsonl"
@@ -412,17 +800,11 @@ def scan_jsonl_files(folder: Path, recursive: bool = True) -> list[dict[str, Any
 
         is_mirror = has_explicit_train and any(lname.endswith(suf) for suf in MIRROR_SUFFIXES)
         if lname.endswith("_eval.jsonl") or lname == "eval.jsonl" or "valid" in lname:
-            role = "eval"
-            selected = True
-            note = "Eval split"
+            role, selected, note = "eval", True, "Eval split"
         elif is_mirror:
-            role = "mirror"
-            selected = False
-            note = "Format mirror (unchecked to avoid duplicates)"
+            role, selected, note = "mirror", False, "Format mirror (unchecked to avoid duplicates)"
         else:
-            role = "train"
-            selected = True
-            note = "Train split"
+            role, selected, note = "train", True, "Train split"
 
         entries.append(
             {
@@ -439,7 +821,6 @@ def scan_jsonl_files(folder: Path, recursive: bool = True) -> list[dict[str, Any
 
 
 def inspect_base_model_folder(folder: Path) -> dict[str, Any]:
-    """Validate and summarize a local HuggingFace model directory."""
     info: dict[str, Any] = {
         "valid": False,
         "summary": "Select a valid HuggingFace model folder containing config.json and weights.",
@@ -493,7 +874,7 @@ def inspect_base_model_folder(folder: Path) -> dict[str, Any]:
     info["shards"] = len(shards) if shards else len(bin_shards)
     info["valid"] = True
 
-    tpl_note = "Template: Found" if has_template else "Template: Missing (Auto-ChatML will be injected)"
+    tpl_note = "Template: Found" if has_template else "Template: Missing (Auto-ChatML injected)"
     info["summary"] = (
         f"VALID | {info['arch']} | {info['layers']}L x {info['hidden_size']}H | "
         f"{info['dtype']} | {info['shards']} shard(s) | {tpl_note}"
@@ -502,7 +883,6 @@ def inspect_base_model_folder(folder: Path) -> dict[str, Any]:
 
 
 def normalize_record_to_messages(rec: dict[str, Any]) -> list[dict[str, str]] | None:
-    """Universally normalize OpenAI messages, Reasoning-Split, ShareGPT, or Alpaca records."""
     if isinstance(rec.get("messages"), list) and rec["messages"]:
         out: list[dict[str, str]] = []
         for m in rec["messages"]:
@@ -551,7 +931,6 @@ def load_and_prepare_records(
     auto_eval_ratio: float = 0.08,
     seed: int = 42,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load, normalize, optionally deduplicate, and ensure deterministic train/eval splits."""
     seen_hashes: set[str] = set()
 
     def _read_list(paths: list[str]) -> list[dict[str, Any]]:
@@ -598,11 +977,16 @@ def load_and_prepare_records(
         eval_rows = [r for i, r in enumerate(train_rows) if i in eval_idx]
         train_rows = [r for i, r in enumerate(train_rows) if i not in eval_idx]
         emit_log(
-            f"No explicit eval .jsonl selected -> deterministic split: "
-            f"{len(train_rows)} train / {len(eval_rows)} eval.",
+            f"No explicit eval .jsonl selected -> deterministic split: {len(train_rows)} train / {len(eval_rows)} eval.",
             "info",
         )
     return train_rows, eval_rows
+
+
+def render_chatml_messages(messages: list[dict[str, str]]) -> str:
+    """Zero-dependency lossless ChatML renderer matching LOSSLESS_CHATML_TEMPLATE."""
+    parts = [f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages]
+    return "".join(parts)
 
 
 def _dtype_kwarg(fn: Any, dtype_val: Any) -> dict[str, Any]:
@@ -627,30 +1011,37 @@ def detect_target_modules(model: Any) -> list[str]:
 def apply_safe_chat_template(tokenizer: Any, force_lossless_chatml: bool) -> None:
     if force_lossless_chatml or not getattr(tokenizer, "chat_template", None):
         tokenizer.chat_template = LOSSLESS_CHATML_TEMPLATE
-        emit_log(
-            "Applied lossless ChatML chat_template (<|im_start|>/<|im_end|>, preserves <think> & <tool_call>).",
-            "info",
-        )
 
 
 # =============================================================================
-# PHASE 1 WORKER: 4-BIT NF4 QLORA TRAINING WITH ROLLING CHECKPOINT & AUTO-RESUME
+# PHASE 1 WORKER: PURE PYTORCH + TRANSFORMERS.TRAINER (Zero trl / datasets!)
 # =============================================================================
 
 
 def worker_train(job: dict[str, Any]) -> int:
     import torch
-    from datasets import Dataset
-    from peft import LoraConfig, prepare_model_for_kbit_training
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, TrainerCallback
-    from trl import SFTConfig, SFTTrainer
+    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+    from torch.utils.data import Dataset as TorchDataset
+    from transformers import (
+        AutoModelForCausalLM,
+        BitsAndBytesConfig,
+        Trainer,
+        TrainerCallback,
+        TrainingArguments,
+    )
 
     emit_event("stage", stage="train", title="Phase 1/2: QLoRA 4-bit NF4 Training")
+
+    if register_qwen3_compat_if_needed():
+        emit_log(
+            "Activated built-in Qwen3ForCausalLM compatibility bridge for transformers 4.44.2 (0 package upgrades needed!).",
+            "ok",
+        )
+
     base_model_path = job["base_model"]
     adapter_dir = Path(job["adapter_dir"])
     adapter_dir.mkdir(parents=True, exist_ok=True)
 
-    # Check for existing verified checkpoint for seamless crash / power-off auto-resume!
     resume_ckpt_path: Path | None = None
     resume_meta: dict[str, Any] = {}
     if bool(job.get("auto_resume", True)):
@@ -659,53 +1050,50 @@ def worker_train(job: dict[str, Any]) -> int:
     lora_r = int(job["lora_r"])
     lora_alpha = int(job["lora_alpha"])
     lora_dropout = float(job.get("lora_dropout", 0.05))
-    save_steps = max(1, int(job.get("save_steps", 25)))
+    save_steps = max(1, int(job.get("save_steps", 20)))
+    max_seq_len = int(job["max_seq_length"])
 
     if resume_ckpt_path is not None:
         ckpt_acfg = resume_meta.get("adapter_config", {})
-        ckpt_r = ckpt_acfg.get("r")
-        ckpt_alpha = ckpt_acfg.get("lora_alpha")
-        if ckpt_r is not None and int(ckpt_r) != lora_r:
+        if ckpt_acfg.get("r") is not None and int(ckpt_acfg["r"]) != lora_r:
             emit_log(
-                f"Auto-Resume: matching checkpoint LoRA rank r={ckpt_r} (UI had r={lora_r}) to prevent weight mismatch.",
+                f"Auto-Resume: matching checkpoint LoRA rank r={ckpt_acfg['r']} (UI had r={lora_r}).",
                 "warn",
             )
-            lora_r = int(ckpt_r)
-        if ckpt_alpha is not None and int(ckpt_alpha) != lora_alpha:
+            lora_r = int(ckpt_acfg["r"])
+        if ckpt_acfg.get("lora_alpha") is not None and int(ckpt_acfg["lora_alpha"]) != lora_alpha:
             emit_log(
-                f"Auto-Resume: matching checkpoint LoRA alpha={ckpt_alpha} (UI had {lora_alpha}).",
+                f"Auto-Resume: matching checkpoint LoRA alpha={ckpt_acfg['lora_alpha']} (UI had {lora_alpha}).",
                 "warn",
             )
-            lora_alpha = int(ckpt_alpha)
+            lora_alpha = int(ckpt_acfg["lora_alpha"])
 
         st = resume_meta.get("trainer_state", {})
         prev_step = int(st.get("global_step", 0))
         prev_max = int(st.get("max_steps", 0))
         emit_log(
             f"AUTO-RESUME ENGAGED: Found verified {resume_ckpt_path.name} (Step {prev_step}/{prev_max}). "
-            f"Restoring exact weights, optimizer, LR schedule & loss history!",
+            f"Restoring exact weights, AdamW optimizer, LR schedule & loss history!",
             "ok",
         )
-        # Replay previous loss points to the UI so the Live Loss Curve & Table continue seamlessly
         prior_history = st.get("log_history", [])
         if isinstance(prior_history, list) and prior_history:
-            replay: list[dict[str, Any]] = []
-            for entry in prior_history:
-                if "loss" in entry or "eval_loss" in entry:
-                    replay.append(
-                        {
-                            "step": int(entry.get("step", 0)),
-                            "epoch": round(float(entry.get("epoch") or 0.0), 3),
-                            "loss": entry.get("loss"),
-                            "eval_loss": entry.get("eval_loss"),
-                            "lr": entry.get("learning_rate"),
-                            "grad_norm": entry.get("grad_norm"),
-                        }
-                    )
+            replay = [
+                {
+                    "step": int(entry.get("step", 0)),
+                    "epoch": round(float(entry.get("epoch") or 0.0), 3),
+                    "loss": entry.get("loss"),
+                    "eval_loss": entry.get("eval_loss"),
+                    "lr": entry.get("learning_rate"),
+                    "grad_norm": entry.get("grad_norm"),
+                }
+                for entry in prior_history
+                if "loss" in entry or "eval_loss" in entry
+            ]
             if replay:
                 emit_event("history_replay", items=replay, max_steps=max(1, prev_max), total_epochs=int(job["epochs"]))
     else:
-        emit_log("No existing checkpoint in QLoRA folder -> starting fresh QLoRA training from Step 0.", "info")
+        emit_log("QLoRA folder has no existing checkpoint -> starting fresh QLoRA training from Step 0.", "info")
 
     if torch.cuda.is_available():
         gpu_name = torch.cuda.get_device_name(0)
@@ -726,21 +1114,58 @@ def worker_train(job: dict[str, Any]) -> int:
     )
     emit_log(f"Dataset ready: {len(train_rows)} train records | {len(eval_rows)} eval records.", "ok")
 
-    tokenizer = AutoTokenizer.from_pretrained(base_model_path, use_fast=True)
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
+    force_chatml = bool(job.get("force_chatml", True))
+    tokenizer = load_compatible_tokenizer(base_model_path, force_chatml=force_chatml)
     tokenizer.padding_side = "right"
-    apply_safe_chat_template(tokenizer, bool(job.get("force_chatml", True)))
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
 
-    def _format_rows(rows: list[dict[str, Any]]) -> Dataset:
-        texts = [
-            tokenizer.apply_chat_template(r["messages"], tokenize=False, add_generation_prompt=False)
-            for r in rows
-        ]
-        return Dataset.from_dict({"text": texts})
+    class ChatCausalLMDataset(TorchDataset):
+        """Pure PyTorch tokenized causal-LM dataset (zero HuggingFace `datasets` dependency)."""
 
-    train_ds = _format_rows(train_rows)
-    eval_ds = _format_rows(eval_rows) if eval_rows else None
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            self.items: list[list[int]] = []
+            truncated = 0
+            for r in rows:
+                if force_chatml:
+                    text = render_chatml_messages(r["messages"])
+                else:
+                    text = tokenizer.apply_chat_template(
+                        r["messages"], tokenize=False, add_generation_prompt=False
+                    )
+                ids = tokenizer(text, add_special_tokens=False, truncation=True, max_length=max_seq_len)["input_ids"]
+                if len(ids) >= max_seq_len:
+                    truncated += 1
+                if len(ids) >= 2:
+                    self.items.append(ids)
+            if truncated:
+                emit_log(
+                    f"Note: {truncated}/{len(rows)} sample(s) reached max_seq_length={max_seq_len} and were capped safely.",
+                    "info",
+                )
+
+        def __len__(self) -> int:
+            return len(self.items)
+
+        def __getitem__(self, idx: int) -> dict[str, list[int]]:
+            ids = self.items[idx]
+            return {"input_ids": ids, "attention_mask": [1] * len(ids), "labels": list(ids)}
+
+    def collate_causal(batch: list[dict[str, list[int]]]) -> dict[str, torch.Tensor]:
+        max_len = max(len(x["input_ids"]) for x in batch)
+        input_ids, attn_mask, labels = [], [], []
+        for x in batch:
+            pad_n = max_len - len(x["input_ids"])
+            input_ids.append(x["input_ids"] + [pad_id] * pad_n)
+            attn_mask.append(x["attention_mask"] + [0] * pad_n)
+            labels.append(x["labels"] + [-100] * pad_n)
+        return {
+            "input_ids": torch.tensor(input_ids, dtype=torch.long),
+            "attention_mask": torch.tensor(attn_mask, dtype=torch.long),
+            "labels": torch.tensor(labels, dtype=torch.long),
+        }
+
+    train_ds = ChatCausalLMDataset(train_rows)
+    eval_ds = ChatCausalLMDataset(eval_rows) if eval_rows else None
 
     emit_log("Loading base model in 4-bit NF4 double-quantized QLoRA mode...", "info")
     bnb_config = BitsAndBytesConfig(
@@ -772,6 +1197,12 @@ def worker_train(job: dict[str, Any]) -> int:
         bias="none",
         task_type="CAUSAL_LM",
         target_modules=target_modules,
+    )
+    model = get_peft_model(model, lora_config)
+    trainable_p, total_p = model.get_nb_trainable_parameters()
+    emit_log(
+        f"QLoRA attached: {trainable_p:,} trainable params / {total_p:,} total ({100.0 * trainable_p / max(1, total_p):.2f}%)",
+        "ok",
     )
 
     t_start = time.time()
@@ -809,19 +1240,18 @@ def worker_train(job: dict[str, Any]) -> int:
             )
 
         def on_save(self, args, state, control, **kwargs):
-            # Immediately prune any previous checkpoint so ONLY 1 rolling checkpoint stays on disk!
             latest = adapter_dir / f"checkpoint-{state.global_step}"
             ok, _ = is_valid_checkpoint_dir(latest)
             if ok:
                 enforce_single_rolling_checkpoint(adapter_dir, keep_ckpt=latest)
                 emit_event("checkpoint_saved", step=int(state.global_step), path=str(latest))
                 emit_log(
-                    f"Rolling checkpoint UPDATED in-place -> {latest.name} (previous checkpoint replaced, 1 kept on disk).",
+                    f"Rolling checkpoint UPDATED -> {latest.name} (previous checkpoint replaced, 1 kept on disk).",
                     "ok",
                 )
 
     has_eval = eval_ds is not None and len(eval_ds) > 0
-    sft_kwargs: dict[str, Any] = dict(
+    ta_kwargs: dict[str, Any] = dict(
         output_dir=str(adapter_dir),
         num_train_epochs=int(job["epochs"]),
         per_device_train_batch_size=int(job["batch_size"]),
@@ -839,54 +1269,51 @@ def worker_train(job: dict[str, Any]) -> int:
         eval_strategy="epoch" if has_eval else "no",
         save_strategy="steps",
         save_steps=save_steps,
-        save_total_limit=1,  # Always replace old checkpoint instead of accumulating duplicates!
-        load_best_model_at_end=False,  # Prevents Trainer mismatch error with step-saving & keeps exactly 1 ckpt
+        save_total_limit=1,
+        load_best_model_at_end=False,
         gradient_checkpointing=True,
         gradient_checkpointing_kwargs={"use_reentrant": False},
-        max_length=int(job["max_seq_length"]),
-        dataset_text_field="text",
-        packing=False,
         dataloader_num_workers=0 if os.name == "nt" else 2,
+        remove_unused_columns=False,
         report_to="none",
     )
-    sft_sig = inspect.signature(SFTConfig.__init__).parameters
-    if "max_length" not in sft_sig and "max_seq_length" in sft_sig:
-        sft_kwargs["max_seq_length"] = sft_kwargs.pop("max_length")
+    # Fallback for older transformers where evaluation_strategy was used instead of eval_strategy
+    ta_sig = inspect.signature(TrainingArguments.__init__).parameters
+    if "eval_strategy" not in ta_sig and "evaluation_strategy" in ta_sig:
+        ta_kwargs["evaluation_strategy"] = ta_kwargs.pop("eval_strategy")
 
-    training_args = SFTConfig(**sft_kwargs)
+    training_args = TrainingArguments(**ta_kwargs)
 
     trainer_kwargs: dict[str, Any] = dict(
         model=model,
         args=training_args,
         train_dataset=train_ds,
         eval_dataset=eval_ds,
-        peft_config=lora_config,
+        data_collator=collate_causal,
         callbacks=[StudioTelemetryCallback()],
     )
-    trainer_sig = inspect.signature(SFTTrainer.__init__).parameters
+    trainer_sig = inspect.signature(Trainer.__init__).parameters
     if "processing_class" in trainer_sig:
         trainer_kwargs["processing_class"] = tokenizer
     else:
         trainer_kwargs["tokenizer"] = tokenizer
 
     emit_log(
-        f"Training config | epochs={job['epochs']} | max_seq={job['max_seq_length']} | "
-        f"lr={job['lr']} ({sft_kwargs['lr_scheduler_type']}) | lora_r={lora_r} | lora_alpha={lora_alpha} | "
+        f"Starting QLoRA | epochs={job['epochs']} | max_seq={max_seq_len} | "
+        f"lr={job['lr']} ({ta_kwargs['lr_scheduler_type']}) | lora_r={lora_r} | lora_alpha={lora_alpha} | "
         f"rolling_checkpoint_every={save_steps} steps",
         "ok",
     )
-    trainer = SFTTrainer(**trainer_kwargs)
+    trainer = Trainer(**trainer_kwargs)
 
     if resume_ckpt_path is not None:
-        # Check if already at/past max_steps for current epochs
         st = resume_meta.get("trainer_state", {})
         if int(st.get("max_steps", 0)) > 0 and int(st.get("global_step", 0)) >= int(st.get("max_steps", 0)):
             emit_log(
-                f"Checkpoint {resume_ckpt_path.name} already reached max_steps={st.get('max_steps')} "
-                f"for {job['epochs']} epoch(s). Saving final adapter cleanly (raise Epochs to train further).",
+                f"Checkpoint {resume_ckpt_path.name} already completed max_steps={st.get('max_steps')}. "
+                f"Saving final adapter cleanly (increase Epochs to continue training).",
                 "warn",
             )
-            # Load adapter weights directly from checkpoint so final adapter is saved cleanly
             from peft import set_peft_model_state_dict
             from safetensors.torch import load_file
 
@@ -921,21 +1348,24 @@ def worker_train(job: dict[str, Any]) -> int:
 def worker_merge(job: dict[str, Any]) -> int:
     import torch
     from peft import PeftModel
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoModelForCausalLM
 
     emit_event("stage", stage="merge", title="Phase 2/2: Clean BF16 Merge -> Single model.safetensors")
+
+    used_qwen3_compat = register_qwen3_compat_if_needed()
+    if used_qwen3_compat:
+        emit_log("Activated built-in Qwen3ForCausalLM bridge for clean CPU BF16 merge.", "ok")
 
     base_dir = Path(job["base_model"])
     adapter_dir = Path(job["adapter_dir"])
     merged_dir = Path(job["merged_dir"])
 
-    # Support fusing either the root final adapter OR the latest rolling checkpoint if training stopped early!
     adapter_source = adapter_dir
     if not (adapter_dir / "adapter_config.json").is_file():
         ckpt_path, _ = find_latest_valid_checkpoint(adapter_dir, cleanup_incomplete=False)
         if ckpt_path is not None:
             emit_log(
-                f"Root adapter not finalized yet — automatically fusing latest verified checkpoint: {ckpt_path.name}!",
+                f"Root adapter not finalized yet — fusing latest verified checkpoint: {ckpt_path.name}!",
                 "warn",
             )
             adapter_source = ckpt_path
@@ -949,7 +1379,7 @@ def worker_merge(job: dict[str, Any]) -> int:
 
     emit_log(
         f"Reloading clean {merge_dtype_str.upper()} base model on CPU from {base_dir} "
-        f"(zero GPU VRAM required, zero 4-bit quantization loss)...",
+        f"(zero GPU VRAM conflict, zero 4-bit merge degradation)...",
         "info",
     )
     emit_event("merge_progress", pct=15, note="Loading clean base model on CPU...")
@@ -960,8 +1390,8 @@ def worker_merge(job: dict[str, Any]) -> int:
         **_dtype_kwarg(AutoModelForCausalLM.from_pretrained, merge_dtype),
     )
 
-    emit_event("merge_progress", pct=45, note="Fusing QLoRA weights into base model...")
-    emit_log(f"Attaching QLoRA adapter from {adapter_source} and running merge_and_unload()...", "info")
+    emit_event("merge_progress", pct=45, note="Fusing QLoRA weights permanently into base model...")
+    emit_log(f"Attaching QLoRA adapter from {adapter_source} and calling merge_and_unload()...", "info")
     peft_model = PeftModel.from_pretrained(base_model, str(adapter_source))
     merged_model = peft_model.merge_and_unload()
     merged_model.to(dtype=merge_dtype)
@@ -971,7 +1401,17 @@ def worker_merge(job: dict[str, Any]) -> int:
         old_shard.unlink(missing_ok=True)
     (merged_dir / "model.safetensors.index.json").unlink(missing_ok=True)
 
-    emit_event("merge_progress", pct=60, note="Copying all Base Model JSON/config/tokenizer files...")
+    # Save ONE single unsharded model.safetensors (max_shard_size="100GB" guarantees 1 file!)
+    emit_event("merge_progress", pct=68, note="Writing ONE single model.safetensors (no split shards)...")
+    emit_log("Saving permanently fused model as ONE single `model.safetensors` (max_shard_size='100GB')...", "info")
+    merged_model.save_pretrained(
+        str(merged_dir),
+        safe_serialization=True,
+        max_shard_size="100GB",
+    )
+
+    # Preserve ALL original Base Model JSONs / tokenizer / metadata cleanly (excluding index.json!)
+    emit_event("merge_progress", pct=85, note="Copying Base Model JSON configs & updating ChatML template...")
     copied: list[str] = []
     for fname in BASE_METADATA_FILES:
         src = base_dir / fname
@@ -986,27 +1426,42 @@ def worker_merge(job: dict[str, Any]) -> int:
         if src.suffix in (".json", ".jinja", ".txt", ".model") and src.name not in copied:
             shutil.copy2(src, merged_dir / src.name)
             copied.append(src.name)
-    emit_log(f"Copied base metadata files: {', '.join(sorted(copied))}", "info")
 
-    emit_event("merge_progress", pct=72, note="Writing ONE single model.safetensors (max_shard_size=100GB)...")
-    if getattr(merged_model, "generation_config", None) is not None:
-        cur_max = getattr(merged_model.generation_config, "max_new_tokens", None)
-        if cur_max is not None and int(cur_max) < 4096:
-            merged_model.generation_config.max_new_tokens = 4096
+    # Update config.json dtype cleanly while preserving every original base field (architectures, rope_parameters, etc.)
+    cfg_out = merged_dir / "config.json"
+    if cfg_out.is_file():
+        try:
+            cfg_data = json.loads(cfg_out.read_text(encoding="utf-8"))
+            cfg_data["dtype"] = merge_dtype_str
+            cfg_out.write_text(json.dumps(cfg_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception:
+            pass
 
-    merged_model.save_pretrained(
-        str(merged_dir),
-        safe_serialization=True,
-        max_shard_size="100GB",
-    )
+    # Update generation_config.json max_new_tokens >= 4096 for full <think> + code output
+    gen_out = merged_dir / "generation_config.json"
+    if gen_out.is_file():
+        try:
+            gen_data = json.loads(gen_out.read_text(encoding="utf-8"))
+            if "max_new_tokens" in gen_data and int(gen_data["max_new_tokens"]) < 4096:
+                gen_data["max_new_tokens"] = 4096
+            gen_out.write_text(json.dumps(gen_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception:
+            pass
 
-    emit_event("merge_progress", pct=90, note="Saving updated tokenizer & verifying single-file output...")
-    tok_src = adapter_dir if (adapter_dir / "tokenizer_config.json").is_file() else base_dir
-    tokenizer = AutoTokenizer.from_pretrained(str(tok_src), use_fast=True)
-    apply_safe_chat_template(tokenizer, bool(job.get("force_chatml", True)))
-    tokenizer.padding_side = "left"
-    tokenizer.save_pretrained(str(merged_dir))
+    # Inject lossless ChatML chat_template cleanly into tokenizer_config.json while keeping all original base fields
+    tok_cfg_out = merged_dir / "tokenizer_config.json"
+    if tok_cfg_out.is_file() and bool(job.get("force_chatml", True)):
+        try:
+            tcfg_data = json.loads(tok_cfg_out.read_text(encoding="utf-8"))
+            tcfg_data["chat_template"] = LOSSLESS_CHATML_TEMPLATE
+            tcfg_data["padding_side"] = "left"
+            tok_cfg_out.write_text(json.dumps(tcfg_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+        # Also write chat_template.jinja so both transformers 4.x and 5.x / vLLM / llama.cpp find it immediately!
+        (merged_dir / "chat_template.jinja").write_text(LOSSLESS_CHATML_TEMPLATE + "\n", encoding="utf-8")
 
+    # Strict final verification: 1 single model.safetensors, ZERO split shards, ZERO index.json!
     (merged_dir / "model.safetensors.index.json").unlink(missing_ok=True)
     split_shards = list(merged_dir.glob("model-*-of-*.safetensors"))
     single_file = merged_dir / "model.safetensors"
@@ -1019,6 +1474,7 @@ def worker_merge(job: dict[str, Any]) -> int:
     size_gb = single_file.stat().st_size / (1024**3)
     final_files = sorted(p.name for p in merged_dir.iterdir() if p.is_file())
     emit_event("merge_progress", pct=100, note="Single-file fused model verified 100%!")
+    emit_log(f"Copied & updated Base Model configs: {', '.join(sorted(copied))}", "info")
     emit_log(
         f"VERIFIED SINGLE FILE: {single_file.name} ({size_gb:.2f} GB) — ZERO split shards, ZERO index.json!",
         "ok",
@@ -1238,11 +1694,7 @@ def launch_gui() -> int:
             QWidget,
         )
     except ImportError:
-        print(
-            "PyQt5 is not installed. Install it first with:\n"
-            "  pip install -r qlora_studio/requirements.txt",
-            file=sys.stderr,
-        )
+        print("PyQt5 is not installed in the active Python environment.", file=sys.stderr)
         return 1
 
     class LiveLossChartWidget(QWidget):
@@ -1276,14 +1728,12 @@ def launch_gui() -> int:
             plot_w = max(10, w - pad_l - pad_r)
             plot_h = max(10, h - pad_t - pad_b)
 
-            # Plot frame + grid
             p.setPen(QPen(QColor("#21262d"), 1))
             for i in range(5):
                 y = pad_t + int(plot_h * i / 4)
                 p.drawLine(pad_l, y, pad_l + plot_w, y)
             p.drawRect(pad_l, pad_t, plot_w, plot_h)
 
-            # Legend
             p.setFont(QFont("Segoe UI", 9, QFont.Bold))
             p.setPen(QColor("#58a6ff"))
             p.drawText(pad_l + 6, 15, "● Train Loss")
@@ -1314,7 +1764,6 @@ def launch_gui() -> int:
                 y = pad_t + (1.0 - (loss_v - lo_y) / (hi_y - lo_y)) * plot_h
                 return QPointF(x, y)
 
-            # Y-axis labels
             p.setPen(QColor("#8b949e"))
             p.setFont(QFont("Consolas", 8))
             for i in range(5):
@@ -1324,21 +1773,16 @@ def launch_gui() -> int:
             p.drawText(pad_l, h - 8, f"Step {min_s}")
             p.drawText(pad_l + plot_w - 60, h - 8, f"Step {max_s}")
 
-            # Train loss polyline
             if self.train_points:
                 path = QPainterPath()
-                first = to_xy(*self.train_points[0])
-                path.moveTo(first)
+                path.moveTo(to_xy(*self.train_points[0]))
                 for pt in self.train_points[1:]:
                     path.lineTo(to_xy(*pt))
                 p.setPen(QPen(QColor("#58a6ff"), 2.2))
                 p.drawPath(path)
-                # Latest train dot
-                last_pt = to_xy(*self.train_points[-1])
                 p.setBrush(QColor("#58a6ff"))
-                p.drawEllipse(last_pt, 3.5, 3.5)
+                p.drawEllipse(to_xy(*self.train_points[-1]), 3.5, 3.5)
 
-            # Eval loss markers + line
             if self.eval_points:
                 if len(self.eval_points) > 1:
                     epath = QPainterPath()
@@ -1357,7 +1801,7 @@ def launch_gui() -> int:
         def __init__(self) -> None:
             super().__init__()
             self.setWindowTitle(
-                "Universal QLoRA Studio (PyQt5) — Live GPU/RAM, Loss Curve, Rolling Checkpoint & Single-File Merger"
+                "Universal QLoRA Studio (PyQt5) — Existing .venv Ready | Rolling Auto-Resume & Single-File Merger"
             )
             self.resize(1320, 920)
 
@@ -1372,7 +1816,6 @@ def launch_gui() -> int:
             self._build_ui()
             self._load_settings()
 
-            # Continuous 1-second hardware telemetry timer (GPU VRAM, GPU Util, Temp & System RAM)
             self.hw_timer = QTimer(self)
             self.hw_timer.timeout.connect(self._poll_hardware_telemetry)
             self.hw_timer.start(1000)
@@ -1385,7 +1828,6 @@ def launch_gui() -> int:
             root.setContentsMargins(12, 10, 12, 10)
             root.setSpacing(8)
 
-            # Top Header + Live GPU/RAM Telemetry Strip
             header = QHBoxLayout()
             title = QLabel("Universal QLoRA Studio — Rolling Auto-Resume & Single-File .safetensors")
             title.setFont(QFont("Segoe UI", 15, QFont.Bold))
@@ -1397,31 +1839,25 @@ def launch_gui() -> int:
             header.addWidget(self.gpu_pill)
             root.addLayout(header)
 
-            # Dedicated Live Hardware Consumption Bar (GPU VRAM + GPU Util/Temp + System RAM)
             hw_row = QHBoxLayout()
             hw_row.setSpacing(10)
-
             self.vram_bar = QProgressBar()
             self.vram_bar.setObjectName("VramBar")
             self.vram_bar.setRange(0, 100)
-            self.vram_bar.setValue(0)
             self.vram_bar.setFormat("GPU VRAM: Detecting...")
 
             self.ram_bar = QProgressBar()
             self.ram_bar.setObjectName("RamBar")
             self.ram_bar.setRange(0, 100)
-            self.ram_bar.setValue(0)
             self.ram_bar.setFormat("System RAM: Detecting...")
 
             hw_row.addWidget(self.vram_bar, stretch=1)
             hw_row.addWidget(self.ram_bar, stretch=1)
             root.addLayout(hw_row)
 
-            # Main vertical splitter
             splitter = QSplitter(Qt.Vertical)
             root.addWidget(splitter, stretch=1)
 
-            # --- TOP SCROLLABLE CONFIG AREA ---
             top_scroll = QScrollArea()
             top_scroll.setWidgetResizable(True)
             top_scroll.setFrameShape(QScrollArea.NoFrame)
@@ -1477,7 +1913,6 @@ def launch_gui() -> int:
                 fgrid.addWidget(edit, r_idx, 1)
                 fgrid.addWidget(btn, r_idx, 2)
 
-            # Status pills for Base Model + QLoRA Resume State
             status_row = QHBoxLayout()
             self.base_model_badge = QLabel("Base Model: Not selected")
             self.base_model_badge.setObjectName("StatusPillWarn")
@@ -1492,7 +1927,6 @@ def launch_gui() -> int:
 
             top_layout.addWidget(folders_box)
 
-            # 2. MIDDLE ROW: Discovered .jsonl Table + Full Tunable Training & Checkpoint Settings
             mid_row = QHBoxLayout()
             mid_row.setSpacing(10)
 
@@ -1535,7 +1969,6 @@ def launch_gui() -> int:
             ds_vbox.addWidget(self.ds_summary_lbl)
             mid_row.addWidget(ds_box, stretch=5)
 
-            # Full Hyperparameters + Rolling Checkpoint Settings
             hp_box = QGroupBox("3. Training, LR, Rolling Checkpoint & Single-File Merge Settings")
             hp_grid = QGridLayout(hp_box)
             hp_grid.setVerticalSpacing(6)
@@ -1555,7 +1988,7 @@ def launch_gui() -> int:
             self.save_steps_spin.setSingleStep(5)
             self.save_steps_spin.setValue(20)
             self.save_steps_spin.setToolTip(
-                "Overwrites/updates the single rolling checkpoint every N optimizer steps so crash recovery never wastes disk."
+                "Overwrites/updates the single rolling checkpoint every N optimizer steps."
             )
 
             self.epochs_spin = QSpinBox()
@@ -1635,13 +2068,11 @@ def launch_gui() -> int:
             top_scroll.setWidget(top_container)
             splitter.addWidget(top_scroll)
 
-            # --- BOTTOM: CONTROLS + METRICS + LIVE LOSS CHART / TABLE / CONSOLE ---
             bottom = QWidget()
             bot = QVBoxLayout(bottom)
             bot.setContentsMargins(0, 6, 0, 0)
             bot.setSpacing(7)
 
-            # Buttons
             btn_row = QHBoxLayout()
             self.btn_run_all = QPushButton("Start / Resume Full Pipeline (Train QLoRA -> Fuse Single model.safetensors)")
             self.btn_run_all.setObjectName("PrimaryBtn")
@@ -1665,7 +2096,6 @@ def launch_gui() -> int:
             btn_row.addWidget(self.btn_stop, stretch=1)
             bot.addLayout(btn_row)
 
-            # Live Metric Cards Row (All Losses + LR + Checkpoint Status)
             m_row = QHBoxLayout()
             self.stage_card = QLabel("Stage: Idle")
             self.loss_card = QLabel("Train Loss: —")
@@ -1691,7 +2121,6 @@ def launch_gui() -> int:
             self.progress_bar.setFormat("Ready")
             bot.addWidget(self.progress_bar)
 
-            # Tabbed Live Dashboard: (1) Live Loss Curve + Logs side-by-side, (2) Full Loss History Table
             tabs = QTabWidget()
 
             tab_live = QWidget()
@@ -1725,13 +2154,10 @@ def launch_gui() -> int:
             splitter.addWidget(bottom)
             splitter.setSizes([455, 415])
 
-        # ---- LIVE 1-SECOND HARDWARE TELEMETRY ----
         def _poll_hardware_telemetry(self) -> None:
             gpu = read_gpu_stats()
             if gpu["available"]:
-                self.gpu_pill.setText(
-                    f"GPU: {gpu['name']} | Util {gpu['util_pct']}% | {gpu['temp_c']}°C"
-                )
+                self.gpu_pill.setText(f"GPU: {gpu['name']} | Util {gpu['util_pct']}% | {gpu['temp_c']}°C")
                 self.gpu_pill.setObjectName("StatusPillOk")
                 self.vram_bar.setValue(min(100, int(round(gpu["vram_pct"]))))
                 self.vram_bar.setFormat(
@@ -1739,7 +2165,7 @@ def launch_gui() -> int:
                     f"GPU Load {gpu['util_pct']}% | {gpu['temp_c']}°C"
                 )
             else:
-                self.gpu_pill.setText("GPU: nvidia-smi not found / CPU mode")
+                self.gpu_pill.setText("GPU: No NVIDIA GPU detected / CPU mode")
                 self.gpu_pill.setObjectName("StatusPillWarn")
                 self.vram_bar.setValue(0)
                 self.vram_bar.setFormat("GPU VRAM: Unavailable")
@@ -1754,7 +2180,6 @@ def launch_gui() -> int:
                 self.ram_bar.setValue(0)
                 self.ram_bar.setFormat("System RAM: Unavailable")
 
-        # ---- FOLDER HANDLERS ----
         def _browse_folder(self, target_edit: QLineEdit, title: str) -> None:
             start = target_edit.text().strip() or str(Path.cwd())
             chosen = QFileDialog.getExistingDirectory(self, title, start)
@@ -2145,7 +2570,7 @@ def launch_gui() -> int:
             self.pipeline_queue.clear()
             if self.process and self.process.state() != QProcess.NotRunning:
                 self._append_log(
-                    "Stopping active worker — your last saved rolling checkpoint in the QLoRA folder remains intact for Auto-Resume!",
+                    "Stopping active worker — your last saved rolling checkpoint remains intact for Auto-Resume!",
                     "warn",
                 )
                 self.process.kill()
