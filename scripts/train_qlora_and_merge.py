@@ -54,7 +54,7 @@ def parse_args() -> argparse.Namespace:
         default=Path("outputs/merged-standalone-4b"),
         help="Directory to save the final permanently merged standalone model.",
     )
-    parser.add_argument("--max-seq-length", type=int, default=4096)
+    parser.add_argument("--max-seq-length", type=int, default=6144)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--lr", type=float, default=1.5e-4)
     parser.add_argument("--lora-r", type=int, default=32)

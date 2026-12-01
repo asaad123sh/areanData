@@ -12,10 +12,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from builder.domains import (
+    agentic_multiagent,
     c_lang,
     cpp,
     csharp,
     css,
+    full_games,
+    full_websites,
     fullstack,
     html,
     js,
@@ -40,6 +43,9 @@ DOMAIN_MODULES = [
     csharp,
     unity6,
     fullstack,
+    full_games,
+    full_websites,
+    agentic_multiagent,
 ]
 
 
@@ -135,6 +141,9 @@ def build() -> None:
         for e in examples
     ]
 
+    max_est_tokens = max(total_chars) // 4
+    recommended_seq_len = 4096 if max_est_tokens <= 3800 else (6144 if max_est_tokens <= 5600 else 8192)
+
     stats = {
         "total_examples": len(examples),
         "train_examples": len(train_examples),
@@ -155,8 +164,8 @@ def build() -> None:
         "estimated_tokens_per_example": {
             "min": min(total_chars) // 4,
             "avg": (sum(total_chars) // len(total_chars)) // 4,
-            "max": max(total_chars) // 4,
-            "recommended_max_seq_length": 4096,
+            "max": max_est_tokens,
+            "recommended_max_seq_length": recommended_seq_len,
         },
         "total_estimated_tokens": sum(total_chars) // 4,
     }

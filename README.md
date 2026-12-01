@@ -2,11 +2,13 @@
 
 A handcrafted, compiler-verified `.jsonl` reasoning dataset engineered specifically for **QLoRA fine-tuning of 4B parameter coding models** (and permanently merging the LoRA adapter into a standalone model).
 
-Every single example forces deep, structured pre-flight engineering thought inside `<think>...</think>` tags—auditing requirements, architectural trade-offs, edge cases, security vulnerabilities, memory/concurrency hazards, undefined behavior, and version-specific API deprecations **before** outputting clean, production-grade code.
+Every single example forces deep, structured pre-flight engineering thought inside `<think>...</think>` tags—auditing requirements, architectural trade-offs, edge cases, security vulnerabilities, memory/concurrency hazards, undefined behavior, version-specific API deprecations, and multi-agent decomposition **before** outputting clean, complete, production-grade code.
 
 ---
 
-## Core Language & Stack Coverage (70 Master-Class Examples · ~171K Est. Tokens)
+## Complete Coverage (94 Master-Class Examples · ~245K Est. Tokens)
+
+### Part 1 — 11 Core Languages & Cross-Stack Mastery (70 Examples)
 
 | Domain | Examples | Core Mastery Topics Covered |
 | --- | :---: | --- |
@@ -23,32 +25,40 @@ Every single example forces deep, structured pre-flight engineering thought insi
 | **C# for Unity 6000 (Unity 6)** | 8 | Full Unity 2022 → Unity 6000 migration (`linearVelocity`, `FindAnyObjectByType`, `Awaitable`, Input System), zero-GC 3D `Rigidbody` controller (`PhysicsMaterial`, coyote/jump buffer, slope projection), `Awaitable.BackgroundThreadAsync()` / `MainThreadAsync()` + `destroyCancellationToken`, zero-GC `ObjectPool<T>` + `MaterialPropertyBlock` + `_BaseColor`, Unity 6 URP 17 **RenderGraph** (`RecordRenderGraph`, `AddBlitPass`, `requiresIntermediateTexture`), Burst + `IJobParallelForTransform` + `NativeArray` disposal safety, `0 B/frame` HUD profiler audit (`TMP_Text.SetText`, Unity `== null` vs `?.` trap), Disable Domain Reload safety (`SubsystemRegistration`, immutable SO configs, reverse-iterated SO Event Channels) |
 | **Cross-Stack & FFI** | 2 | End-to-end HTML + CSS + JS + Node.js + MySQL idempotent bookmark flow; C++20 `extern "C"` ABI ↔ Unity 6 C# P/Invoke + `SafeHandle` |
 
+### Part 2 — End-to-End Full Games, Full Websites & Multi-Agent / Sub-Agent Mastery (24 Examples)
+
+| Track | Examples | End-to-End Capabilities Trained |
+| --- | :---: | --- |
+| **Full Game Creation (Any Language)** | 8 | Complete Unity 6000 3D Top-Down Shooter architecture (state machine, pooled wave spawner, weapons, atomic save/load); Complete Unity 6000 2D Action-Platformer (`Rigidbody2D.linearVelocity`, coyote/jump buffer, moving platforms, checkpoints); Complete playable HTML5/CSS/JS Arena Survivor (60fps fixed-timestep, DPI-aware Canvas, Web Audio SFX, spatial-hash collisions, persistent high score); Complete C++20 fixed-timestep game core (generational ECS handles, AABB sweep); Complete zero-heap C17 seeded roguelike engine (BSP rooms, Bresenham LOS, turn AI); Complete Python modular game core (Scene Stack, fixed-step sim, deterministic replay, atomic JSON save); Complete Node.js authoritative multiplayer server + client prediction/reconciliation; Cross-language full-game shipping blueprint |
+| **Full Website Engineering** | 8 | Complete SaaS website (semantic HTML5, layered CSS design system, strict-CSP Vanilla JS); Complete E-Commerce storefront (URL-synced filters, integer-cent cart math, catalog-authoritative `localStorage`, XSS-safe DOM); Complete PHP 8.3 + MySQL 8 web app (front controller, typed router, global CSRF & security headers, safe view renderer); Complete Node.js + MySQL 8 + JS full-stack Kanban app (`409 Conflict` optimistic concurrency); Complete Python 3.11+ layered SaaS backend (HMAC-SHA256 sessions, IDOR-safe keyset SQL repo); Complete Real-Time WebSocket chat/collab app (jittered reconnect, heartbeat zombie eviction, backpressure protection); Complete PHP 8.3 + MySQL 8 RBAC Admin CMS (role hierarchy, transactional audit log, wildcard-safe search); Full-website Core Web Vitals, WCAG AA, SEO & security launch blueprint |
+| **Coding Agents & Multi-Agent / Sub-Agent Orchestration** | 8 | Python `asyncio` Multi-Agent DAG Orchestrator (Kahn cycle check, disjoint file-ownership verification, semaphore parallelism, timeouts, runtime ownership guardrail); Hardened Node.js ESM Sandboxed Agent Tool Runtime (`realpath` symlink jail, atomic writes, `shell: false` allowlisted `execFile`); Multi-agent trajectory for building a full-stack website (Wave 0 contract → 3 parallel sub-agents → integration gate); Multi-agent trajectory for building a Unity 6000 game (`.asmdef` isolation + frozen `Game.Contracts` → 4 parallel sub-agents); Autonomous self-healing Build → Test → Patch loop with oscillation circuit breaker & automatic rollback; Multi-agent TTL file-lease manager & token-budgeted Context Packer (tuned for 4B–8B models); Parallel repo-wide API migration trajectory (`Expand → Shard → Verify → Contract`); Autonomous coding-agent & multi-agent topology architecture blueprint |
+
 ---
 
 ## Generated `.jsonl` Files in `dataset/`
 
 All files are generated deterministically by `scripts/build_dataset.py` and verified by `scripts/validate_dataset.py`:
 
-- **`dataset/master_coding_think_train.jsonl`** *(58 examples)* — Primary QLoRA training split (`messages` + `metadata`).
-- **`dataset/master_coding_think_eval.jsonl`** *(12 examples)* — Stratified held-out validation split (1 example per domain + cross-stack) to monitor overfitting during QLoRA training.
-- **`dataset/master_coding_think_full.jsonl`** *(70 examples)* — Complete dataset (`messages` + `metadata`).
-- **`dataset/master_coding_think_openai_pure.jsonl`** *(70 examples)* — Strict OpenAI `{"messages": [...]}` format with no extra top-level keys.
-- **`dataset/master_coding_think_sharegpt.jsonl`** *(70 examples)* — ShareGPT `{"conversations": [...]}` format for Axolotl / LLaMA-Factory.
-- **`dataset/master_coding_think_reasoning_split.jsonl`** *(70 examples)* — Split `reasoning_content` + `content` format for DeepSeek-R1 / Qwen3 thinking templates.
-- **`dataset/DATASET_STATS.json`** — Exact domain counts, length distributions, and sequence-length statistics (`max ~3,632 tokens` → fits cleanly inside `max_seq_length = 4096` with **zero truncation**).
+- **`dataset/master_coding_think_train.jsonl`** *(79 examples)* — Primary QLoRA training split (`messages` + `metadata`).
+- **`dataset/master_coding_think_eval.jsonl`** *(15 examples)* — Stratified held-out validation split (1 example per core language + cross-stack + full-game + full-website + multi-agent) to monitor overfitting during QLoRA training.
+- **`dataset/master_coding_think_full.jsonl`** *(94 examples)* — Complete dataset (`messages` + `metadata`).
+- **`dataset/master_coding_think_openai_pure.jsonl`** *(94 examples)* — Strict OpenAI `{"messages": [...]}` format with no extra top-level keys.
+- **`dataset/master_coding_think_sharegpt.jsonl`** *(94 examples)* — ShareGPT `{"conversations": [...]}` format for Axolotl / LLaMA-Factory.
+- **`dataset/master_coding_think_reasoning_split.jsonl`** *(94 examples)* — Split `reasoning_content` + `content` format for DeepSeek-R1 / Qwen3 thinking templates.
+- **`dataset/DATASET_STATS.json`** — Exact domain counts, length distributions, and sequence-length statistics (`max ~4,766 tokens` → fits cleanly inside `max_seq_length = 6144` with **zero truncation**).
 
 ---
 
 ## Automated Quality & Compiler Verification
 
-Every build runs `scripts/validate_dataset.py`, which checks:
-- Valid UTF-8 JSONL across all 6 `.jsonl` files (zero NUL/CR artifacts, zero duplicates).
+Every build runs `scripts/validate_dataset.py`, which verifies:
+- Valid UTF-8 JSONL across all 6 `.jsonl` files (zero NUL/CR artifacts, zero duplicates, exact train+eval partition).
 - Strict single `<think>\n...\n</think>\n\n...` formatting and balanced code fences.
-- **Real syntax & strict compiler verification** on answer code blocks:
-  - Python blocks parsed via `ast.parse()`
-  - JavaScript & Node.js blocks verified via `node --check`
-  - C17 blocks compiled via `gcc -std=c17 -Wall -Wextra -Wpedantic -Werror -pthread -fsyntax-only`
-  - C++20 blocks compiled via `g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only`
+- **Real syntax & strict compiler verification** across 54 embedded code blocks:
+  - **11 Python** blocks parsed via `ast.parse()`
+  - **28 JavaScript & Node.js** blocks verified via `node --check`
+  - **7 C17** blocks compiled via `gcc -std=c17 -Wall -Wextra -Wpedantic -Werror -pthread -fsyntax-only`
+  - **8 C++20** blocks compiled via `g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only`
 
 ```bash
 python3 scripts/build_dataset.py
@@ -61,7 +71,7 @@ python3 scripts/validate_dataset.py
 
 ### Recommended 4B Hyperparameters
 - **Base models**: `Qwen/Qwen3-4B`, `Qwen/Qwen3-4B-Thinking-2507`, `google/gemma-3-4b-it`, `microsoft/Phi-4-mini-instruct`, or any 3B–4B causal LLM supporting chat templates.
-- **Sequence length**: `max_seq_length = 4096` (covers 100% of examples without cutting off answers).
+- **Sequence length**: `max_seq_length = 6144` (covers 100% of all 94 examples including full end-to-end game & website builds with zero truncation).
 - **QLoRA rank**: `r = 32`, `lora_alpha = 64`, `lora_dropout = 0.05`, targeting all attention + MLP projections (`q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj`).
 - **Learning rate & epochs**: `1.5e-4` cosine schedule, 3 epochs (watch `eval_loss` on `master_coding_think_eval.jsonl` to stop before overfitting).
 
@@ -75,6 +85,7 @@ python3 scripts/train_qlora_and_merge.py \
   --base-model Qwen/Qwen3-4B \
   --train-file dataset/master_coding_think_train.jsonl \
   --eval-file dataset/master_coding_think_eval.jsonl \
+  --max-seq-length 6144 \
   --adapter-dir outputs/qlora-adapter \
   --merged-dir outputs/master-coder-4b-merged
 ```
