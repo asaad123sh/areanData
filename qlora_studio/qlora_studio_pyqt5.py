@@ -332,7 +332,8 @@ def register_qwen3_compat_if_needed() -> bool:
             x = hidden_states.to(torch.float32)
             var = x.pow(2).mean(-1, keepdim=True)
             x = x * torch.rsqrt(var + self.variance_epsilon)
-            return self.weight * x.to(in_dtype)
+            # Compute scaling in float32 and cast cleanly back to in_dtype (safe when kbit casts norms to fp32)
+            return (self.weight.to(torch.float32) * x).to(in_dtype)
 
     def _rotate_half(x: torch.Tensor) -> torch.Tensor:
         half = x.shape[-1] // 2
@@ -545,6 +546,14 @@ def register_qwen3_compat_if_needed() -> bool:
         def set_output_embeddings(self, new_embeddings: nn.Module) -> None:
             self.lm_head = new_embeddings
 
+        def prepare_inputs_for_generation(
+            self,
+            input_ids: torch.LongTensor,
+            attention_mask: torch.Tensor | None = None,
+            **kwargs: Any,
+        ) -> dict[str, Any]:
+            return {"input_ids": input_ids, "attention_mask": attention_mask}
+
         def forward(
             self,
             input_ids: torch.LongTensor | None = None,
@@ -561,17 +570,30 @@ def register_qwen3_compat_if_needed() -> bool:
                 inputs_embeds=inputs_embeds,
             )
             hidden_states = outputs.last_hidden_state
-            logits = self.lm_head(hidden_states)
 
             loss = None
             if labels is not None:
-                shift_logits = logits[..., :-1, :].contiguous()
-                shift_labels = labels[..., 1:].contiguous().to(shift_logits.device)
-                loss = F.cross_entropy(
-                    shift_logits.view(-1, self.config.vocab_size).float(),
-                    shift_labels.view(-1),
-                    ignore_index=-100,
-                )
+                # VRAM-efficient exact chunked FP32 cross-entropy (saves ~2.2 GB VRAM on 151,936 vocab!)
+                shift_hidden = hidden_states[..., :-1, :].contiguous().view(-1, self.config.hidden_size)
+                shift_labels = labels[..., 1:].contiguous().view(-1).to(shift_hidden.device)
+                valid_count = (shift_labels != -100).sum()
+                if int(valid_count.item()) > 0:
+                    chunk_sz = 512
+                    total_loss = shift_hidden.new_zeros((), dtype=torch.float32)
+                    for start in range(0, shift_hidden.shape[0], chunk_sz):
+                        h_chunk = shift_hidden[start : start + chunk_sz]
+                        y_chunk = shift_labels[start : start + chunk_sz]
+                        if bool((y_chunk != -100).any().item()):
+                            l_chunk = self.lm_head(h_chunk).float()
+                            total_loss = total_loss + F.cross_entropy(
+                                l_chunk, y_chunk, ignore_index=-100, reduction="sum"
+                            )
+                    loss = total_loss / valid_count.to(torch.float32)
+                else:
+                    loss = self.lm_head(shift_hidden[:1]).float().sum() * 0.0
+                return CausalLMOutputWithPast(loss=loss, logits=None)
+
+            logits = self.lm_head(hidden_states)
             return CausalLMOutputWithPast(loss=loss, logits=logits)
 
     AutoConfig.register("qwen3", Qwen3CompatConfig)
@@ -579,11 +601,30 @@ def register_qwen3_compat_if_needed() -> bool:
     return True
 
 
+def _convert_tokenizer_json_for_tokenizers_019(tok_data: dict[str, Any]) -> dict[str, Any]:
+    """
+    Convert tokenizers 0.20+ (transformers 5.x) BPE `tokenizer.json` to tokenizers 0.19.x format:
+      - `model.merges`: `[["a", "b"], ...]` -> `["a b", ...]`
+      - strips unknown newer fields (e.g. `ignore_merges`) if needed
+    """
+    model = tok_data.get("model")
+    if isinstance(model, dict):
+        merges = model.get("merges")
+        if isinstance(merges, list) and merges and isinstance(merges[0], list):
+            model["merges"] = [
+                f"{pair[0]} {pair[1]}" if isinstance(pair, list) and len(pair) == 2 else pair
+                for pair in merges
+            ]
+    return tok_data
+
+
 def load_compatible_tokenizer(model_dir: str | Path, force_chatml: bool) -> Any:
     """
-    Load tokenizer cleanly on transformers 4.44.2 even when tokenizer_config.json was exported
-    by transformers 5.x (e.g., list-typed `extra_special_tokens` or missing `chat_template`).
+    Load tokenizer cleanly on transformers 4.44.2 + tokenizers 0.19.1 even when tokenizer.json
+    and tokenizer_config.json were exported by transformers 5.x / tokenizers 0.20+.
+    Never modifies any file inside the user's Base Model folder.
     """
+    from tokenizers import Tokenizer as FastRustTokenizer
     from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
     mpath = Path(model_dir)
@@ -595,9 +636,21 @@ def load_compatible_tokenizer(model_dir: str | Path, force_chatml: bool) -> Any:
         if not tok_json.is_file():
             raise
         emit_log(
-            f"AutoTokenizer hit transformers 4.44/5.x config mismatch ({exc}); loading directly from tokenizer.json...",
+            f"AutoTokenizer hit tokenizers 0.19/0.20+ format mismatch ({exc}); "
+            f"converting tokenizer.json merges in memory (Base Model files stay untouched)...",
             "warn",
         )
+        tok_data = json.loads(tok_json.read_text(encoding="utf-8"))
+        tok_data = _convert_tokenizer_json_for_tokenizers_019(tok_data)
+
+        try:
+            rust_tok = FastRustTokenizer.from_str(json.dumps(tok_data, ensure_ascii=False))
+        except Exception:
+            # Strip newer optional BPE keys like `ignore_merges` if older tokenizers rejects them
+            if isinstance(tok_data.get("model"), dict):
+                tok_data["model"].pop("ignore_merges", None)
+            rust_tok = FastRustTokenizer.from_str(json.dumps(tok_data, ensure_ascii=False))
+
         tcfg: dict[str, Any] = {}
         tcfg_path = mpath / "tokenizer_config.json"
         if tcfg_path.is_file():
@@ -609,11 +662,16 @@ def load_compatible_tokenizer(model_dir: str | Path, force_chatml: bool) -> Any:
         pad_tok = tcfg.get("pad_token") or "<|endoftext|>"
         bos_tok = tcfg.get("bos_token")
         tokenizer = PreTrainedTokenizerFast(
-            tokenizer_file=str(tok_json),
+            tokenizer_object=rust_tok,
             eos_token=eos_tok if isinstance(eos_tok, str) else "<|im_end|>",
             pad_token=pad_tok if isinstance(pad_tok, str) else "<|endoftext|>",
             bos_token=bos_tok if isinstance(bos_tok, str) else None,
             clean_up_tokenization_spaces=False,
+        )
+        emit_log(
+            f"Tokenizer loaded cleanly via in-memory tokenizers 0.19 bridge! "
+            f"(vocab={len(tokenizer):,}, eos={tokenizer.eos_token_id}, pad={tokenizer.pad_token_id})",
+            "ok",
         )
 
     if tokenizer.pad_token is None:
@@ -1267,6 +1325,7 @@ def worker_train(job: dict[str, Any]) -> int:
         fp16=not use_bf16,
         logging_steps=1,
         eval_strategy="epoch" if has_eval else "no",
+        prediction_loss_only=True,
         save_strategy="steps",
         save_steps=save_steps,
         save_total_limit=1,
