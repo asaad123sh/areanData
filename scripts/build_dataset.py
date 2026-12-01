@@ -18,6 +18,7 @@ from builder.corpus import (
     curriculum_c_cpp,
     curriculum_js_node,
     curriculum_python,
+    curriculum_web_unity_factcheck,
     multiturn_expanded,
     systems_c17,
     systems_cpp20,
@@ -74,6 +75,7 @@ DOMAIN_MODULES = [
     curriculum_python,
     curriculum_js_node,
     curriculum_c_cpp,
+    curriculum_web_unity_factcheck,
 ]
 
 
