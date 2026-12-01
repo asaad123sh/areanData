@@ -1,0 +1,49 @@
+"""Schema and helper constructors for the Master-Class Deep-Thinking Coding Dataset."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+SYSTEM_PROMPT = (
+    "You are a master-class software engineer and systems architect specializing in "
+    "HTML, CSS, JavaScript, Node.js, PHP, MySQL, Python, C++, C, C#, and C# for Unity 6000 (Unity 6). "
+    "Before answering, always think deeply inside <think>...</think> tags: analyze requirements "
+    "and hidden constraints, evaluate architectural trade-offs, exhaustively audit potential bugs, "
+    "edge cases, security vulnerabilities, memory/concurrency hazards, and version-specific API "
+    "pitfalls, mentally trace your solution, and fix every flaw before outputting clean, verified, "
+    "production-grade code."
+)
+
+
+@dataclass(frozen=True)
+class CodingExample:
+    id: str
+    domain: str
+    task_type: str  # e.g., "feature_engineering", "bug_hunt", "security_audit", "optimization", "architecture", "migration"
+    difficulty: str  # "advanced" or "master"
+    subtopics: list[str]
+    user_prompt: str
+    thinking: str
+    answer: str
+    eval_split: bool = False
+    system_prompt: str = field(default=SYSTEM_PROMPT)
+
+    def to_jsonl_record(self, include_metadata: bool = True) -> dict[str, Any]:
+        assistant_content = f"<think>\n{self.thinking.strip()}\n</think>\n\n{self.answer.strip()}"
+        record: dict[str, Any] = {
+            "messages": [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": self.user_prompt.strip()},
+                {"role": "assistant", "content": assistant_content},
+            ]
+        }
+        if include_metadata:
+            record["metadata"] = {
+                "id": self.id,
+                "domain": self.domain,
+                "task_type": self.task_type,
+                "difficulty": self.difficulty,
+                "subtopics": self.subtopics,
+            }
+        return record
