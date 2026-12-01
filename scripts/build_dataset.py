@@ -15,6 +15,7 @@ from builder.corpus import (
     algorithms_js,
     algorithms_python,
     csharp_and_unity6,
+    curriculum_c_cpp,
     curriculum_js_node,
     curriculum_python,
     multiturn_expanded,
@@ -72,6 +73,7 @@ DOMAIN_MODULES = [
     multiturn_expanded,
     curriculum_python,
     curriculum_js_node,
+    curriculum_c_cpp,
 ]
 
 

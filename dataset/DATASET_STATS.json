@@ -1,7 +1,7 @@
 {
-  "total_examples": 440,
-  "train_examples": 408,
-  "eval_examples": 32,
+  "total_examples": 480,
+  "train_examples": 446,
+  "eval_examples": 34,
   "domains": {
     "HTML": 23,
     "CSS": 23,
@@ -10,8 +10,8 @@
     "PHP": 23,
     "MySQL": 23,
     "Python": 98,
-    "C++": 28,
-    "C": 28,
+    "C++": 48,
+    "C": 48,
     "C#": 23,
     "C# Unity 6000": 10,
     "Full-Stack (HTML+CSS+JS+Node.js+MySQL)": 1,
@@ -67,11 +67,11 @@
     "C# & Autonomous Agent": 1
   },
   "task_types": {
-    "feature_engineering": 137,
-    "bug_hunt": 42,
+    "feature_engineering": 171,
+    "bug_hunt": 46,
     "optimization": 25,
     "architecture": 23,
-    "security_audit": 39,
+    "security_audit": 40,
     "migration": 1,
     "full_game": 8,
     "full_website": 8,
@@ -79,34 +79,34 @@
     "concise_fix": 12,
     "fact_check": 12,
     "algorithms": 94,
-    "concurrency": 4,
+    "concurrency": 5,
     "autonomous_coding_agent": 15
   },
   "thinking_styles": {
     "deep": 94,
     "multi_turn": 27,
-    "concise": 73,
-    "medium": 246
+    "concise": 106,
+    "medium": 253
   },
   "difficulties": {
-    "master": 420,
+    "master": 460,
     "advanced": 20
   },
   "thinking_chars": {
-    "min": 221,
-    "avg": 1111.4,
+    "min": 188,
+    "avg": 1044.1,
     "max": 6033
   },
   "answer_chars": {
-    "min": 254,
-    "avg": 2024.3,
+    "min": 242,
+    "avg": 1902.7,
     "max": 15054
   },
   "estimated_tokens_per_example": {
     "min": 361,
-    "avg": 1075,
+    "avg": 1025,
     "max": 4744,
     "recommended_max_seq_length": 6144
   },
-  "total_estimated_tokens": 473375
+  "total_estimated_tokens": 492468
 }
